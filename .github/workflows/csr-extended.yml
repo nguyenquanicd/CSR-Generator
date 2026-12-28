@@ -1,0 +1,58 @@
+name: CSR extended regression
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extended:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Option matrix, Fault injection, Verilator coverage]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install openpyxl==3.1.5
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: '2026-12-20'
+          github-token: ${{ github.token }}
+      - name: Generate and elaborate option matrix
+        if: matrix.suite == 'Option matrix'
+        run: python -u sim/tests/options_test/run_option_matrix.py --source . --work ci-results/options
+      - name: Exercise every supported address width
+        if: matrix.suite == 'Option matrix' && !cancelled()
+        run: python -u sim/tests/options_test/run_option_matrix.py --source . --work ci-results/address --address-grid
+      - name: Run directed RTL fault injection
+        if: matrix.suite == 'Fault injection'
+        run: python -u sim/tests/safety_test/run_fault_injection.py --work ci-results/fault-injection
+      - name: Enforce Verilator coverage thresholds
+        if: matrix.suite == 'Verilator coverage'
+        env:
+          CSR_COVERAGE_RESULTS: ci-results/coverage
+        run: python -u sim/tests/coverage_test/run_coverage_test.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: csr-extended-${{ strategy.job-index }}
+          path: |
+            ci-results/**/*.csv
+            ci-results/**/*.json
+            ci-results/**/*.log
+            ci-results/coverage/run_*/coverage_summary.md
+            ci-results/coverage/run_*/coverage_failure.txt
+            ci-results/coverage/run_*/*.dat
+          if-no-files-found: ignore
+          retention-days: 14

@@ -18,8 +18,7 @@ TEST_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TEST_ROOT.parents[1]
 GENERATOR = REPO_ROOT / "CSR_Generation.py"
 OSS_BIN = Path(r"C:\Tools\oss-cad-suite\bin")
-VERILATOR = OSS_BIN / "verilator_bin.exe"
-VERILATOR_COVERAGE = OSS_BIN / "verilator_coverage_bin.exe"
+VERILATOR = shutil.which("verilator") if os.name != "nt" else str(OSS_BIN / "verilator_bin.exe")
 THRESHOLD = 70.0
 
 sys.path.insert(0, str(TEST_ROOT))
@@ -29,6 +28,13 @@ from verilator_manual_build import build_and_run
 def prepare_env() -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHON3"] = sys.executable
+    if os.name != "nt":
+        if not env.get("VERILATOR_ROOT"):
+            env["VERILATOR_ROOT"] = subprocess.check_output(
+                [VERILATOR, "-getenv", "VERILATOR_ROOT"], env=env, text=True
+            ).strip()
+        return env
+
     env["VERILATOR_ROOT"] = str(OSS_BIN.parent / "share" / "verilator")
     user_profile = Path(env.get("USERPROFILE", ""))
     paths = [str(OSS_BIN)]
@@ -370,12 +376,14 @@ def fmt_metric(metric: tuple[float | None, int, int]) -> str:
 
 
 def main() -> int:
-    if not VERILATOR.is_file() or not VERILATOR_COVERAGE.is_file():
-        print(f"ERROR: Verilator binaries not found under {OSS_BIN}")
+    if not VERILATOR or not Path(VERILATOR).is_file():
+        print("ERROR: Verilator executable not found")
         return 2
     env = prepare_env()
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_dir = REPO_ROOT / "sim" / "results" / "coverage" / f"run_{stamp}"
+    output_root = os.environ.get("CSR_COVERAGE_RESULTS")
+    results_dir = Path(output_root).resolve() if output_root else REPO_ROOT / "sim" / "results" / "coverage"
+    run_dir = results_dir / f"run_{stamp}"
     run_dir.mkdir(parents=True, exist_ok=False)
 
     example_specs = [
