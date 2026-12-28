@@ -61,6 +61,27 @@ VALID_BIT_TYPES = {'rw', 'ro', 'rwi', 'w1c', 'w0c', 'w2c', 'r2c', 'wo'}
 FLOW_NAME = "VLSIT RTL Generator AI Automation Flow"
 FLOW_PAGE = "https://github.com/nguyenquanicd/APB-CSR-Generator"
 SYNC_MODULE = "m_csr_sync"
+SV_KEYWORDS = frozenset("""
+accept_on alias always always_comb always_ff always_latch and assert assign assume automatic before
+begin bind bins binsof bit break buf bufif0 bufif1 byte case casex casez cell chandle checker
+class clocking cmos config const constraint context continue cover covergroup coverpoint cross
+deassign default defparam design disable dist do edge else end endcase endchecker endclass endclocking
+endconfig endfunction endgenerate endgroup endinterface endmodule endpackage endprimitive endprogram
+endproperty endsequence endspecify endtable endtask enum event eventually expect export extends extern
+final first_match for force foreach forever fork forkjoin function generate genvar global highz0 highz1
+if iff ifnone ignore_bins illegal_bins implements implies import incdir include initial inout input
+inside instance int integer interconnect interface intersect join join_any join_none large let liblist
+library local localparam logic longint macromodule matches medium modport module nand negedge nettype
+new nexttime nmos nor noshowcancelled not notif0 notif1 null or output package packed parameter pmos
+posedge primitive priority program property protected pull0 pull1 pulldown pullup pulsestyle_ondetect
+pulsestyle_onevent pure rand randc randcase randsequence rcmos real realtime ref reg reject_on release
+repeat restrict return rnmos rpmos rtran rtranif0 rtranif1 s_always s_eventually s_nexttime s_until
+s_until_with scalared sequence shortint shortreal showcancelled signed small soft solve specify specparam
+static string strong strong0 strong1 struct super supply0 supply1 sync_accept_on sync_reject_on table
+tagged task this throughout time timeprecision timeunit tran tranif0 tranif1 tri tri0 tri1 triand trior
+trireg type typedef union unique unique0 unsigned until until_with untyped use uwire var vectored virtual
+void wait wait_order wand weak weak0 weak1 while wildcard wire with within wone wor xnor xor
+""".split())
 
 
 def parse_bit_range(field):
@@ -1046,7 +1067,11 @@ class sfr:
         self.async_option = async_option
         self.sheet = sheet
         self.project = project
-        self.author = author if author else f"{getpass.getuser()} (user)"
+        try:
+            self.generator_user = getpass.getuser()
+        except (ImportError, KeyError, OSError):
+            self.generator_user = "Unknown"
+        self.author = author if author else f"{self.generator_user} (user)"
         self.protocol_name = str(protocol).upper()
         self.config = config or {}
         self.reg_event_sideband = int(self.config.get('reg_event_sideband', 0)) == 1
@@ -1135,7 +1160,7 @@ class sfr:
             "Module": "JSON debug file",
             "Function": "Used to check the configuration after generation",
             "Author": str(self.author),
-            "Generator": getpass.getuser(),
+            "Generator": self.generator_user,
             "Generator version": VERSION,
             "Page": "VLSI Technology",
             "Table - Configuration": [{
@@ -1364,23 +1389,23 @@ def read_workbook(path, sheet_name):
                 if 'Protocol' in label:
                     cfg['protocol'] = cell(row, start_col + 1)
                 if 'Data Width' in label:
-                    cfg['data_wd'] = int(cell(row, start_col + 1))
+                    cfg['data_wd'] = parse_number(cell(row, start_col + 1), label)
                 if 'Address Width' in label:
-                    cfg['addr_wd'] = int(cell(row, start_col + 1))
+                    cfg['addr_wd'] = parse_number(cell(row, start_col + 1), label)
                 if 'Asynchronous' in label:
-                    cfg['async_option'] = int(cell(row, start_col + 1))
+                    cfg['async_option'] = parse_number(cell(row, start_col + 1), label)
                 if 'Strobe Mode' in label:
                     cfg['strobe_mode'] = str(cell(row, start_col + 1)).strip().upper()
                 if 'Outstanding Mode' in label:
                     cfg['outstanding_mode'] = str(cell(row, start_col + 1)).strip().upper()
                 if 'Read Outstanding Depth' in label:
-                    cfg['rd_depth'] = int(cell(row, start_col + 1))
+                    cfg['rd_depth'] = parse_number(cell(row, start_col + 1), label)
                 if 'Write Outstanding Depth' in label:
-                    cfg['wr_depth'] = int(cell(row, start_col + 1))
+                    cfg['wr_depth'] = parse_number(cell(row, start_col + 1), label)
                 if 'AHB Endian' in label:
                     cfg['ahb_endian'] = str(cell(row, start_col + 1)).strip().upper()
                 if 'Register Event Sideband' in label:
-                    cfg['reg_event_sideband'] = int(cell(row, start_col + 1))
+                    cfg['reg_event_sideband'] = parse_number(cell(row, start_col + 1), label)
                 if 'REGISTER' in label:
                     start_reg = 1
                     for col, header in enumerate(ws[row]):
@@ -1505,6 +1530,8 @@ def main():
             sys.exit(1)
 
     validate_identifier(cfg['module_name'], "Module Name")
+    if cfg['module_name'] in SV_KEYWORDS:
+        parser.error(f"Module Name {cfg['module_name']!r} is a reserved SystemVerilog keyword")
 
     def add_address_range(name, base, stride, count):
         for index in range(count):
@@ -1697,8 +1724,16 @@ def main():
         cfg["safety"] = checked_profile(cfg["safety_config"], address_width, data_width, address_slots, reg_list, parse_number)
     except ValueError as exc:
         parser.error(str(exc))
-    if cfg["safety"] and cfg["module_name"] == "m_csr_safety_guard":
-        parser.error("module name collides with the safety guard model")
+    fifo_modules = ()
+    if protocol_key not in {"APB", "APB4"}:
+        fifo_modules = (ASYNC_FIFO_MODULE, SYNC_FIFO_MODULE)
+        if cfg["safety"]:
+            fifo_modules = tuple(name.replace("m_csr_", "m_csr_safe_", 1) for name in fifo_modules)
+    support_modules = {SYNC_MODULE, *fifo_modules}
+    if cfg["safety"]:
+        support_modules.add("m_csr_safety_guard")
+    if cfg["module_name"] in support_modules:
+        parser.error(f"Module Name {cfg['module_name']!r} collides with a generated support module")
     s = sfr(cfg['module_name'], cfg['addr_wd'], cfg['data_wd'], reg_list, cfg['protocol'], cfg['async_option'],
             sheet=args.sheet, project=args.project, author=args.author, config=cfg)
     s.gen_rtl()
@@ -1750,14 +1785,11 @@ def main():
         f.write(f'models/{SYNC_MODULE}.sv\n')
         if s.safety:
             f.write('models/m_csr_safety_guard.sv\n')
-        if s.protocol_name in {'AXI4-Lite', 'AHB-Lite'}:
-            for model in (ASYNC_FIFO_MODULE, SYNC_FIFO_MODULE):
-                name = model.replace("m_csr_", "m_csr_safe_", 1) if s.safety else model
-                f.write(f'models/{name}.sv\n')
+        for name in fifo_modules:
+            f.write(f'models/{name}.sv\n')
         f.write(s.module_name + '.sv\n')
-    if s.protocol_name in {'AXI4-Lite', 'AHB-Lite'}:
-        async_name = ASYNC_FIFO_MODULE.replace("m_csr_", "m_csr_safe_", 1) if s.safety else ASYNC_FIFO_MODULE
-        sync_name = SYNC_FIFO_MODULE.replace("m_csr_", "m_csr_safe_", 1) if s.safety else SYNC_FIFO_MODULE
+    if fifo_modules:
+        async_name, sync_name = fifo_modules
         fifo_model_path = models_path + '/' + async_name + '.sv'
         with open(fifo_model_path, 'w') as f:
             fifo_rtl = ASYNC_FIFO_MODEL

@@ -298,7 +298,7 @@ The `Date` field of the header is the day of the run; the `AI Flow` fields name 
 
 #### A.5.2 Configuration options [implemented]
 
-**Module Name.** Names the module and the file. Several sheets of one workbook can use different names; two modules of one design must not share a name.
+**Module Name.** Names the module and the file. Use an unescaped SystemVerilog identifier that is neither a language keyword nor the name of a support module emitted for the selected configuration. Several sheets of one workbook can use different names; two modules of one design must not share a name.
 
 **Protocol.** Selects the bus. Only `APB` exists. The ports follow APB4: `i_apb_psel`, `i_apb_penable`, `i_apb_pwrite`, `i_apb_paddr`, `i_apb_pwdata`, `i_apb_pstrb`, `i_apb_pprot`, `o_apb_pready`, `o_apb_pslverr`, `o_apb_prdata`.
 
@@ -2757,7 +2757,7 @@ The AXI4-Lite profile follows Arm IHI 0022H.c Part B1; the AHB-Lite profile foll
 | `AHB Endian` | `LITTLE`, `BE8`, `BE32` | Default `LITTLE`; AHB-Lite only |
 | `Register Event Sideband` | `0` or `1` | Default `0`; APB4 only. `1` adds `o_reg_rd_en`, `o_reg_rd_addr`, `o_reg_wr_en`, `o_reg_wr_addr`: the read event is an aligned APB read, the write event is a write to a mapped register with at least one software-writable field (`rw`, `wo`, `rwi`, `w1c`, `w0c`, `w2c`); each address output is the captured address during its event and zero otherwise |
 
-The workbook records the selected settings for reproducible generation. AXI outstanding mode/depth, `PARA_ASYNCHRONOUS`, write-strobe mode and AHB endian are top-level RTL parameters and can be overridden at elaboration. AXI/AHB require 32-bit data; APB4 supports 8-, 16-, and 32-bit data, with address alignment derived from that width.
+The workbook records the selected settings for reproducible generation. Enter whole numbers for widths, clock selection, outstanding depths, and sideband enables. The generator rejects fractional values. AXI outstanding mode/depth, `PARA_ASYNCHRONOUS`, write-strobe mode and AHB endian are top-level RTL parameters and can be overridden at elaboration. AXI/AHB require 32-bit data; APB4 supports 8-, 16-, and 32-bit data, with address alignment derived from that width.
 
 For APB4, `i_slverr_en` controls whether configured access errors are reported through `PSLVERR`; it does not disable the write-byte mask. `PSTRB[n]` always controls `PWDATA[8*n+7:8*n]`. With `i_slverr_en=1`, a partial write is rejected with `PSLVERR` and no register update. With `i_slverr_en=0`, it completes without an error response and only the selected byte lanes update. Example: reset `i2s_tx_mask=0xFFFFFFFF`, write `0x12345678` with `PSTRB=4'b0011` and `i_slverr_en=0` → read `0xFFFF5678`.
 
