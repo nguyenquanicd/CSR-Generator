@@ -126,3 +126,7 @@ Older versions are listed in the header of `CSR_Generation.py`.
 | `spec/` | Generator specification and figures |
 | `sim/tests/` | Generator, golden-map, and protocol regressions |
 | `lint/` | Lint scripts |
+
+### Functional-safety profiles
+
+The workbook option `Safety Profile` enables the ASIL-B or ASIL-D implementation for APB4, AXI4-Lite, and AHB-Lite, in synchronous and asynchronous builds. See the [workbook, companion interface, and regression instructions](spec/CSR_Safety_Profiles.md).
