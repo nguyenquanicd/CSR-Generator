@@ -46,6 +46,12 @@ The APB4 golden-map regression simulates both clock modes and checks the event-s
 
 The coverage regression regenerates all three example designs from their workbooks and runs self-checking tests against the generated RTL. It requires **more than 70% line, condition, and toggle coverage for each example**. Verilator expression coverage is used as the condition metric; the report also lists branch coverage. The measured profiles are APB4 synchronous (`ASYNC=0`, `MC=2`), AXI4-Lite queued (`TEST_MODE=2`, `TEST_ASYNC=0`), and AHB-Lite little-endian (`TEST_ENDIAN=0`, `TEST_ASYNC=0`). AXI4-Lite and AHB-Lite use deterministic randomized traffic (seed `1`). Each run writes its testbench wrappers, simulator logs, raw coverage data, and `coverage_summary.md` to `sim/results/coverage/run_<timestamp>/`. Latest verified run: APB4_Synchronous 97.22% line / 98.14% condition / 79.33% toggle; AXI4_Lite 92.73% / 88.42% / 73.36%; AHB_Lite 86.89% / 85.20% / 72.88%.
 
+### GitHub Actions
+
+- **CSR PR regression** checks generator CLI and workbook validation, APB4 golden simulations, AXI4-Lite and AHB-Lite protocol simulations, and the ASIL-B/ASIL-D safety suite on each pull request.
+- **CSR extended regression** runs daily at 03:17 UTC and on manual dispatch. It elaborates the workbook option and address-width matrices, runs the directed RTL fault campaign, and checks that line, condition, and toggle coverage each exceed 70% for the three example DUTs.
+- Download the CSV, JSON, coverage, and simulator logs from the workflow run artifacts. The fault campaign gates activated RTL single-bit cases on alarm and containment. Dependent faults and other residual observations remain in the trial logs for review.
+
 ### Examples
 
 The root [`CSR_GOLDEN_FORMAT.xlsx`](CSR_GOLDEN_FORMAT.xlsx) contains the complete set of configuration and simulation sheets. Each protocol example has its own single-sheet configuration workbook, generated RTL, file list, and debug report under [`examples/`](examples/README.md). This includes the APB4 example previously kept at the project root.

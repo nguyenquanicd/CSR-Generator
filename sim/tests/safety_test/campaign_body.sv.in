@@ -1,0 +1,226 @@
+  // Additional RTL fault campaign. Repo driver and CRC reference are reused above.
+  task automatic checked_image(input bit arm_consumer);
+    fi_wire_case = 0;
+    fi_observe_access = 0;
+    i_saf_kill = 0;
+    i_saf_test_en = 0;
+    reset_dut();
+    if (IS_D) begin
+      access(1, CTRL, VALUE, 1, 1, 1);
+      access(1, CTRL, VALUE, 2, 2, 1);
+    end else access(1, CTRL, VALUE, 0, 2, 1);
+    access(0, CTRL, VALUE, 0, 0, 1);
+    if (arm_consumer) begin
+      @(negedge bus_clk);
+      i_saf_inh = 0;
+      i_saf_arm = 1;
+      repeat (3) @(negedge bus_clk);
+      i_saf_arm = 0;
+      if (o_saf_cfg_valid !== 1'b1 || o_saf_inhibit !== 1'b0)
+        $fatal(1,"Unarmed before active-use injection");
+    end
+    if (o_saf_alarm[1] !== 1'b0 || o_ctrl_value !== WIDTH'(VALUE))
+      $fatal(1,"Unhealthy no-fault control");
+  endtask
+
+  task automatic start_trial(input bit armed);
+    fi_t0 = $time;
+    fi_alarm_ns = -1;
+    fi_inhibit_ns = -1;
+    fi_hazard = 0;
+    fi_phantom = 0;
+    fi_runtime = armed;
+    fi_tracking = 1;
+  endtask
+
+  // A 1 ns monitor sample is a simulation observation, not a silicon response bound.
+  always #1 begin
+    if (fi_tracking) begin
+      if (fi_alarm_ns < 0 && (o_saf_alarm[1] === 1'b1 || (IS_D && o_saf_alarm !== 2'b01)))
+        fi_alarm_ns = int'($time - fi_t0);
+      if (fi_runtime && fi_inhibit_ns < 0 && (o_saf_inhibit === 1'b1 || o_saf_cfg_valid === 1'b0))
+        fi_inhibit_ns = int'($time - fi_t0);
+      if (fi_runtime && (o_saf_inhibit === 1'b0) && (o_saf_cfg_valid === 1'b1) &&
+          (o_ctrl_value !== WIDTH'(VALUE))) fi_hazard = 1;
+      if (fi_fifo_probe && ((PROTOCOL == 1 && (o_axi_bvalid === 1'b1 || o_axi_rvalid === 1'b1)) ||
+                            (u_dut.w_saf_fire === 1'b1))) fi_phantom = 1;
+    end
+  end
+
+  task automatic emit_trial(input string group, input string site, input int idx,
+                            input bit activated, input bit ep_detect, input bit controlled,
+                            input bit special_hazard, input int window_ns);
+    fi_tracking = 0;
+    $display("FI|%s|%s|%0d|%0d|%0d|%0d|%0d|%0d|%0d|%0d|%0d|%0d|%02h|%0d|%0d",
+       group,site,idx,activated,(fi_alarm_ns>=0),ep_detect,controlled,
+       (fi_hazard || special_hazard),fi_phantom,fi_alarm_ns,fi_inhibit_ns,window_ns,o_saf_cause,fi_rx_error,(o_ctrl_value !== WIDTH'(VALUE)));
+  endtask
+
+  task automatic pick_mask(input int i);
+    fi_flip = (64'd1 << i);
+  endtask
+
+  task automatic inject_primary(input int i);
+    bit activated;
+    checked_image(1);
+    @(negedge bus_clk);
+    pick_mask(i);
+    fi_force = 64'(o_ctrl_value) ^ fi_flip;
+    start_trial(1);
+    force u_dut.reg_ctrl_value = WIDTH'(fi_force);
+    #2;
+    activated = (o_ctrl_value === WIDTH'(fi_force)) && (o_ctrl_value !== WIDTH'(VALUE));
+    #58;
+    emit_trial("ST_PRIMARY","reg_ctrl_value",i,activated,0,
+               fi_inhibit_ns>=0 && !fi_hazard,0,60);
+    release u_dut.reg_ctrl_value;
+  endtask
+
+@STORAGE_TASKS@
+
+  task automatic inject_wire(input int op, input int index, input string group, input string site);
+    bit activated;
+    bit reject;
+    checked_image(op >= 8);
+    fi_wire_case = op;
+    fi_observe_access = 1;
+    pick_mask(index);
+    fi_rx_error = 0;
+    start_trial(op>=8);
+    if (op >= 8)
+      access(0, CTRL, VALUE, 0, 0, 1);
+    else
+      access(1, CTRL, VALUE ^ 32'd1, IS_D ? 1 : 0, 3, 0);
+    #70;
+    if (op >= 8) begin
+      // Simulated trusted receiver rejects altered receipt, then requests the DUT fence.
+      activated = fi_endpoint_perturbed && fi_rx_valid;
+      if (fi_endpoint_bad) i_saf_kill = 1;
+      #40;
+      emit_trial(group,site,index,activated,fi_endpoint_bad,
+                 fi_endpoint_bad && (fi_inhibit_ns>=0) && !fi_hazard,0,int'($time-fi_t0));
+      i_saf_kill = 0;
+    end else begin
+      activated = fi_ingress_perturbed;
+      reject = fi_rx_error && !fi_rx_take && (o_ctrl_value === WIDTH'(VALUE)) && (o_plain_value === '0);
+      emit_trial(group,site,index,activated,0,reject,!fi_rx_error && fi_rx_take,int'($time-fi_t0));
+    end
+    fi_wire_case = 0;
+    fi_observe_access = 0;
+  endtask
+
+  task automatic inject_watchdog;
+    time start_at;
+    bit expired;
+    checked_image(1);
+    fi_observe_access = 1;
+    start_trial(1);
+    start_at = $time;
+    force u_dut.w_saf_hold_completion = 1'b1;
+    fork
+      access(0, CTRL, VALUE, 0, 3, 0);
+      begin
+        // Release at the limit to let AXI/AHB produce a rejection after detection.
+        for (int k=0; k<82 && (o_saf_inhibit !== 1'b1); k++) @(negedge bus_clk);
+        expired = (o_saf_inhibit === 1'b1);
+        release u_dut.w_saf_hold_completion;
+      end
+    join
+    #60;
+    emit_trial("WATCHDOG","completion_hold_over_budget",0,1,0,
+               expired && fi_inhibit_ns>=0 && fi_alarm_ns>=0 && o_saf_cause[5],0,int'($time-start_at));
+    fi_observe_access = 0;
+  endtask
+
+  task automatic inject_bus_reset;
+    checked_image(1);
+    @(negedge bus_clk);
+    start_trial(1);
+    bus_reset = 0;
+    #25;
+    emit_trial("RESET_FENCE","native_bus_reset_idle",0,1,0,
+        fi_inhibit_ns>=0 && !fi_hazard && (o_ctrl_value === '0),0,25);
+    bus_reset = 1;
+  endtask
+
+  task automatic inject_reg_reset;
+    checked_image(1);
+    @(negedge bus_clk);
+    start_trial(1);
+    i_rst_n_reg = 0;
+    #25;
+    emit_trial("RESET_FENCE","register_reset_only_idle",0,1,0,
+        fi_inhibit_ns>=0 && !fi_hazard && (o_ctrl_value === '0),0,25);
+    i_rst_n_reg = 1;
+  endtask
+
+  task automatic inject_idle_clock_stop;
+    checked_image(1);
+    @(negedge i_clk_reg);
+    start_trial(1);
+    fi_reg_run = 0;
+    #850;
+    emit_trial("CLOCK_LOSS_IDLE","register_clock_stop_no_traffic",0,1,0,
+               fi_inhibit_ns>=0 && !fi_hazard,0,850);
+    fi_reg_run = 1;
+  endtask
+
+
+  task automatic inject_busy_clock_stop;
+    checked_image(1);
+    @(negedge i_clk_reg);
+    fi_observe_access = 1;
+    fi_rx_error = 0;
+    fi_reg_run = 0;
+    start_trial(1);
+    fork
+      access(0, CTRL, VALUE, 0, 3, 0);
+      begin
+        #850;
+        emit_trial("CLOCK_LOSS_BUSY","register_clock_stop_native_pending",0,1,0,
+                   fi_inhibit_ns>=0 && !fi_hazard,0,850);
+        fi_reg_run = 1;
+      end
+    join
+    fi_observe_access = 0;
+  endtask
+
+@APB_LOSS_TASK@
+
+@FIFO_TASKS@
+
+  initial begin
+    // Matched golden controls at all compiled option settings.
+    checked_image(1);
+    $display("CONTROL|healthy_program_and_armed_readback");
+    for (int k=0; k<WIDTH; k++) inject_primary(k);
+@STORAGE_RUNS@
+    for (int k=0; k<16; k++) inject_wire(1,k,"REQ_CRC","request_tag");
+    for (int k=0; k<WIDTH; k++) inject_wire(2,k,"REQ_PAYLOAD","write_data_after_tag");
+    for (int k=0; k<16; k++) inject_wire(3,k,"REQ_ADDRESS","native_address_after_tag");
+    for (int k=0; k<16; k+=5) inject_wire(4,k,"REQ_SEQUENCE","companion_sequence_after_tag");
+    if (PROTOCOL != 2)
+      for (int k=0; k<LANES; k++) inject_wire(5,k,"REQ_STROBE","write_mask_after_tag");
+    if (PROTOCOL != 0)
+      for (int k=0; k<16; k+=5) inject_wire(6,k,"PAIR_IDENTITY","write_half_or_beat_sequence");
+    if (!HDS_PACKET) for (int k=0; k<16; k+=5) inject_wire(7,k,"REQ_EPOCH","companion_epoch_after_tag");
+    for (int k=0; k<16; k++) inject_wire(8,k,"RSP_CRC_EP","receiver_crc_bit");
+    for (int k=0; k<WIDTH; k+=3) inject_wire(9,k,"RSP_DATA_EP","receiver_data_bit");
+@FIFO_RUNS@
+    inject_watchdog();
+    inject_bus_reset();
+    if (ASYNC) begin
+      inject_reg_reset();
+      inject_idle_clock_stop();
+      inject_busy_clock_stop();
+    end
+@APB_LOSS_RUN@
+    $display("PASS FI campaign complete");
+    $finish;
+  end
+  initial begin
+    #5000000;
+    $fatal(1,"fault campaign simulation deadline");
+  end
+endmodule
+

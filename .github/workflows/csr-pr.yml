@@ -1,0 +1,55 @@
+name: CSR PR regression
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: csr-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Generator, Protocol, Safety]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install openpyxl==3.1.5
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+        if: matrix.suite != 'Generator'
+        with:
+          version: '2026-12-20'
+          github-token: ${{ github.token }}
+      - name: Generator CLI and workbook validation
+        if: matrix.suite == 'Generator'
+        run: python -u sim/tests/generator_test/run_generator_test.py
+      - name: AXI4-Lite and AHB-Lite simulations
+        if: matrix.suite == 'Protocol'
+        run: python -u sim/tests/protocol_test/run_protocol_test.py --iverilog
+      - name: APB4 golden simulations
+        if: matrix.suite == 'Protocol'
+        run: python -u sim/tests/golden_test/run_golden_test.py
+      - name: ASIL-B and ASIL-D safety regression
+        if: matrix.suite == 'Safety'
+        run: python -u sim/tests/safety_test/run_safety_test.py --work-dir ci-results/safety --negative
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'Safety'
+        with:
+          name: csr-pr-safety
+          path: |
+            ci-results/safety/**/*.log
+          if-no-files-found: ignore
+          retention-days: 14
