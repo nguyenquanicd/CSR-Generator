@@ -1,0 +1,10 @@
+﻿case,group,site,bit,activated_before,activated_after,local_alarm_before,local_alarm_after,endpoint_detect_before,endpoint_detect_after,controlled_before,controlled_after,unsafe_window_before,unsafe_window_after,phantom_before,phantom_after,cause_before,cause_after,alarm_ns_before,alarm_ns_after,inhibit_ns_before,inhibit_ns_after
+AXI4-Lite-32-SINGLE-LITTLE-async0-ASIL_B,FIFO_STATE,axi_rd_rsp.reg_count,2,1,1,0,1,0,0,0,1,0,0,1,0,00,28,-1,1,-1,1
+AXI4-Lite-32-SINGLE-LITTLE-async0-ASIL_B,FIFO_STATE,axi_wr_rsp.reg_count,3,1,1,0,1,0,0,0,1,0,0,1,0,00,28,-1,1,-1,1
+AXI4-Lite-32-READ_WRITE-LITTLE-async0-ASIL_B,FIFO_STATE,axi_rd_rsp.reg_count,2,1,1,0,1,0,0,0,1,0,0,1,0,00,28,-1,1,-1,1
+AXI4-Lite-32-READ_WRITE-LITTLE-async0-ASIL_B,FIFO_STATE,axi_wr_rsp.reg_count,3,1,1,0,1,0,0,0,1,0,0,1,0,00,28,-1,1,-1,1
+AXI4-Lite-32-QUEUED-LITTLE-async0-ASIL_B,FIFO_STATE,axi_rd_rsp.reg_count,2,1,1,0,1,0,0,0,1,0,0,1,0,00,28,-1,1,-1,1
+AXI4-Lite-32-QUEUED-LITTLE-async0-ASIL_B,FIFO_STATE,axi_wr_rsp.reg_count,3,1,1,0,1,0,0,0,1,0,0,1,0,00,28,-1,1,-1,1
+AHB-Lite-32-SINGLE-LITTLE-async0-ASIL_B,FIFO_STATE,ahb_rsp.reg_count,1,1,1,0,1,0,0,0,1,0,0,0,0,00,28,-1,1,-1,1
+AHB-Lite-32-SINGLE-BE8-async0-ASIL_B,FIFO_STATE,ahb_rsp.reg_count,1,1,1,0,1,0,0,0,1,0,0,0,0,00,28,-1,1,-1,1
+AHB-Lite-32-SINGLE-BE32-async0-ASIL_B,FIFO_STATE,ahb_rsp.reg_count,1,1,1,0,1,0,0,0,1,0,0,0,0,00,28,-1,1,-1,1
