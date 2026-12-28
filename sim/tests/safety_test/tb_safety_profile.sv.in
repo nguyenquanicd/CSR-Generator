@@ -1,0 +1,431 @@
+`timescale 1ns/1ps
+module tb_safety_profile;
+  localparam int WIDTH = @WIDTH@;
+  localparam int LANES = WIDTH / 8;
+  localparam bit ASYNC = @ASYNC@;
+  localparam bit IS_D = @IS_D@;
+  localparam int PROTOCOL = @PROTOCOL@;
+  localparam int ENDIAN = @ENDIAN@;
+  localparam bit GUARDED = @GUARDED@;
+  localparam bit HDS_PACKET = (PROTOCOL == 0 && WIDTH == 32 && !ASYNC);
+  localparam logic [15:0] INSTANCE = 16'h0042;
+  localparam logic [15:0] EPOCH = 16'h1234;
+  localparam logic [31:0] VALUE = 32'h12345678 & (32'hffff_ffff >> (32-WIDTH));
+  localparam logic [15:0] CTRL = 16'h0004, PLAIN = 16'h0008;
+  logic bus_clk = 0;
+  logic i_clk_reg = 0;
+  logic bus_reset = 0;
+  logic i_rst_n_reg = 0;
+  always #5 bus_clk = !bus_clk;
+  always #7 i_clk_reg = !i_clk_reg;
+
+  logic i_saf_kill = 0, i_saf_arm = 0, i_saf_inh = 1;
+  wire [15:0] i_saf_epoch = EPOCH;
+  wire o_saf_inhibit, o_saf_cfg_valid, o_saf_diag;
+  wire [1:0] o_saf_alarm;
+  wire [7:0] o_saf_cause;
+  wire [31:0] o_saf_first_addr;
+  wire [15:0] o_saf_first_seq;
+  logic i_saf_test_en = 0, i_saf_inject = 0;
+  logic [31:0] i_saf_test_key = 0;
+  logic [5:0] i_saf_test_bit = 0;
+  logic [2:0] i_saf_test_sel = 0;
+  logic [7:0] i_saf_test_word = 0;
+  wire [WIDTH-1:0] o_ctrl_value, o_plain_value, o_ctrl_value_inv;
+
+  logic i_clk_apb, i_rst_n_apb, i_clk_axi, i_rst_n_axi, i_clk_ahb, i_rst_n_ahb;
+  assign i_clk_apb = bus_clk;
+  assign i_clk_axi = bus_clk;
+  assign i_clk_ahb = bus_clk;
+  assign i_rst_n_apb = bus_reset;
+  assign i_rst_n_axi = bus_reset;
+  assign i_rst_n_ahb = bus_reset;
+
+  logic i_apb_psel = 0, i_apb_penable = 0, i_apb_pwrite = 0;
+  logic [15:0] i_apb_paddr = 0;
+  logic [WIDTH-1:0] i_apb_pwdata = 0;
+  logic [LANES-1:0] i_apb_pstrb = 0;
+  logic [2:0] i_apb_pprot = 0;
+  logic i_protect_en = 0, i_slverr_en = 0;
+  wire o_apb_pready, o_apb_pslverr;
+  wire [WIDTH-1:0] o_apb_prdata;
+  wire o_reg_rd_en, o_reg_wr_en;
+  wire [15:0] o_reg_rd_addr, o_reg_wr_addr;
+
+  logic i_axi_awvalid = 0, i_axi_wvalid = 0, i_axi_arvalid = 0;
+  logic [15:0] i_axi_awaddr = 0, i_axi_araddr = 0;
+  logic [2:0] i_axi_awprot = 0, i_axi_arprot = 0;
+  logic [31:0] i_axi_wdata = 0;
+  logic [3:0] i_axi_wstrb = 0;
+  logic i_axi_bready = 0, i_axi_rready = 0;
+  wire o_axi_awready, o_axi_wready, o_axi_arready, o_axi_bvalid, o_axi_rvalid;
+  wire [1:0] o_axi_bresp, o_axi_rresp;
+  wire [31:0] o_axi_rdata;
+
+  logic i_ahb_hsel = 0, i_ahb_hwrite = 0;
+  logic [15:0] i_ahb_haddr = 0;
+  logic [2:0] i_ahb_hsize = 2, i_ahb_hburst = 0;
+  logic [1:0] i_ahb_htrans = 0;
+  logic [31:0] i_ahb_hwdata = 0;
+  wire [31:0] o_ahb_hrdata;
+  wire o_ahb_hreadyout, o_ahb_hresp;
+  wire i_ahb_hready = o_ahb_hreadyout;
+
+  logic i_saf_req_vld = 0, i_saf_aw_vld = 0, i_saf_w_vld = 0, i_saf_ar_vld = 0, i_saf_data_vld = 0;
+  logic [1:0] i_saf_req_phase = 0, i_saf_aw_phase = 0, i_saf_ar_phase = 0, i_saf_w_phase = 0, i_saf_data_phase = 0;
+  logic [15:0] i_saf_req_crc = 0, i_saf_aw_crc = 0, i_saf_ar_crc = 0;
+  logic [15:0] i_saf_req_seq = 0, i_saf_aw_seq = 0, i_saf_ar_seq = 0, i_saf_w_seq = 0, i_saf_data_seq = 0;
+  wire [15:0] i_saf_req_epoch = EPOCH, i_saf_aw_epoch = EPOCH, i_saf_ar_epoch = EPOCH;
+  wire [15:0] i_saf_w_epoch = EPOCH, i_saf_data_epoch = EPOCH;
+  wire o_saf_rsp_vld, o_saf_rsp_take, o_saf_b_vld, o_saf_b_take, o_saf_r_vld, o_saf_r_take;
+  wire [1:0] o_saf_rsp_kind, o_saf_b_kind, o_saf_r_kind;
+  wire [15:0] o_saf_rsp_crc, o_saf_b_crc, o_saf_r_crc;
+  wire [15:0] o_saf_rsp_seq, o_saf_b_seq, o_saf_r_seq;
+  wire [15:0] o_saf_rsp_epoch, o_saf_b_epoch, o_saf_r_epoch;
+
+  dut u_dut (.*);
+
+  function automatic logic [15:0] reference_crc(input logic [143:0] bytes, input int count);
+    logic [15:0] crc;
+    crc = 16'hffff;
+    for (int index = count-1; index >= 0; index--) begin
+      crc ^= {bytes[index*8 +: 8],8'b0};
+      repeat (8) crc = crc[15] ? (crc*2)^16'h1021 : (crc*2);
+    end
+    return crc;
+  endfunction
+
+  function automatic logic [31:0] bus_value(input logic [31:0] bank);
+    return (PROTOCOL == 2 && ENDIAN == 1) ? {bank[7:0],bank[15:8],bank[23:16],bank[31:24]} : bank;
+  endfunction
+
+  logic [15:0] write_sequence = 0, read_sequence = 0;
+  int completed = 0;
+  logic captured_valid, captured_take;
+  logic [1:0] captured_kind;
+  logic [15:0] captured_seq, captured_epoch, captured_crc;
+  event fifo_fault;
+  generate
+    if (PROTOCOL == 1 && ASYNC) begin : g_axi_async_fault
+      always @(fifo_fault) begin
+        force u_dut.g_async_axi_fifo.u_axi_wr_cmd_fifo.reg_wr_gray = '1;
+        #35;
+        release u_dut.g_async_axi_fifo.u_axi_wr_cmd_fifo.reg_wr_gray;
+      end
+    end else if (PROTOCOL == 1) begin : g_axi_sync_fault
+      always @(fifo_fault) begin
+        force u_dut.g_sync_axi_fifo.u_axi_wr_cmd_fifo.reg_count = '1;
+        #35;
+        release u_dut.g_sync_axi_fifo.u_axi_wr_cmd_fifo.reg_count;
+      end
+    end else if (PROTOCOL == 2 && ASYNC) begin : g_ahb_async_fault
+      always @(fifo_fault) begin
+        force u_dut.g_async_ahb_fifo.u_ahb_cmd_fifo.reg_wr_gray = '1;
+        #35;
+        release u_dut.g_async_ahb_fifo.u_ahb_cmd_fifo.reg_wr_gray;
+      end
+    end else if (PROTOCOL == 2) begin : g_ahb_sync_fault
+      always @(fifo_fault) begin
+        force u_dut.g_sync_ahb_fifo.u_ahb_cmd_fifo.reg_count = '1;
+        #35;
+        release u_dut.g_sync_ahb_fifo.u_ahb_cmd_fifo.reg_count;
+      end
+    end
+  endgenerate
+
+  task automatic access(
+    input bit wr, input logic [15:0] address, input logic [31:0] value,
+    input logic [1:0] phase, input logic [1:0] expected_kind,
+    input bit expect_take, input bit corrupt_crc=0, input bit corrupt_half=0,
+    input bit corrupt_response=0, input bit lost_receipt=0
+  );
+    logic [15:0] seq, crc, actual_seq, actual_crc, actual_epoch, expected_crc;
+    logic [7:0] attr, ctrl;
+    logic [3:0] lanes;
+    logic [31:0] payload, reply_data, expected_data;
+    logic [1:0] actual_kind;
+    bit actual_take, actual_valid, native_error, aw_done, w_done;
+    bit expect_error;
+    expect_error = expected_kind == 3;
+    seq = (PROTOCOL == 1 && wr) ? write_sequence : read_sequence;
+    attr = (PROTOCOL == 2) ? 8'h50 : 8'h00;
+    lanes = wr ? (4'hf >> (4-LANES)) : 4'b0;
+    payload = wr ? bus_value(value) : 32'b0;
+    expected_data = (expect_error || wr) ? 32'b0 : bus_value(value);
+    ctrl = {wr,3'b0,lanes};
+    if (HDS_PACKET)
+      crc = reference_crc({24'b0,8'ha5,INSTANCE,16'b0,address,seq,ctrl,6'b0,phase,payload},15);
+    else
+      crc = reference_crc({8'ha6,INSTANCE,EPOCH,16'b0,address,seq,ctrl,6'b0,phase,attr,payload},18);
+    if (corrupt_crc) crc ^= 16'h0001;
+    @(negedge bus_clk);
+    if (PROTOCOL == 0) begin
+      i_apb_psel = 1;
+      i_apb_penable = 0;
+      i_apb_paddr = address;
+      i_apb_pwrite = wr;
+      i_apb_pwdata = WIDTH'(payload);
+      i_apb_pstrb = LANES'(lanes);
+      i_saf_req_vld = 1;
+      i_saf_req_phase = phase;
+      i_saf_req_seq = seq;
+      i_saf_req_crc = crc;
+      @(negedge bus_clk);
+      i_apb_penable = 1;
+      do @(posedge bus_clk); while (!o_apb_pready);
+      native_error = o_apb_pslverr;
+      reply_data = 32'(o_apb_prdata);
+      @(negedge bus_clk);
+      i_apb_psel = 0;
+      i_apb_penable = 0;
+    end else if (PROTOCOL == 1 && wr) begin
+      i_axi_awvalid = 1;
+      i_axi_wvalid = 1;
+      i_axi_awaddr = address;
+      i_axi_wdata = payload;
+      i_axi_wstrb = lanes;
+      i_saf_aw_vld = 1;
+      i_saf_w_vld = 1;
+      i_saf_aw_seq = seq;
+      i_saf_w_seq = seq ^ (corrupt_half ? 16'd1 : 16'd0);
+      i_saf_aw_phase = phase;
+      i_saf_w_phase = phase;
+      i_saf_aw_crc = crc;
+      aw_done = 0;
+      w_done = 0;
+      do begin
+        @(posedge bus_clk);
+        aw_done |= i_axi_awvalid && o_axi_awready;
+        w_done |= i_axi_wvalid && o_axi_wready;
+        @(negedge bus_clk);
+        if (aw_done) i_axi_awvalid = 0;
+        if (w_done) i_axi_wvalid = 0;
+      end while (!(aw_done && w_done));
+      do @(posedge bus_clk); while (!o_axi_bvalid);
+      native_error = o_axi_bresp != 2'b00;
+      reply_data = 0;
+      actual_valid = o_saf_b_vld;
+      actual_kind = o_saf_b_kind;
+      actual_take = o_saf_b_take;
+      actual_seq = o_saf_b_seq;
+      actual_epoch = o_saf_b_epoch;
+      actual_crc = o_saf_b_crc;
+      // Companion and native status must remain stable under backpressure.
+      repeat (3) begin
+        @(posedge bus_clk);
+        if (!o_axi_bvalid || !o_saf_b_vld || o_saf_b_crc !== actual_crc ||
+            o_saf_b_seq !== actual_seq || o_saf_b_kind !== actual_kind)
+          $fatal(1, "B sideband changed while backpressured");
+      end
+      @(negedge bus_clk);
+      i_axi_bready = 1;
+      @(negedge bus_clk);
+      i_axi_bready = 0;
+    end else if (PROTOCOL == 1) begin
+      i_axi_arvalid = 1;
+      i_axi_araddr = address;
+      i_saf_ar_vld = 1;
+      i_saf_ar_phase = phase;
+      i_saf_ar_seq = seq;
+      i_saf_ar_crc = crc;
+      do @(posedge bus_clk); while (!o_axi_arready);
+      @(negedge bus_clk);
+      i_axi_arvalid = 0;
+      do @(posedge bus_clk); while (!o_axi_rvalid);
+      native_error = o_axi_rresp != 2'b00;
+      reply_data = o_axi_rdata;
+      actual_valid = o_saf_r_vld;
+      actual_kind = o_saf_r_kind;
+      actual_take = o_saf_r_take;
+      actual_seq = o_saf_r_seq;
+      actual_epoch = o_saf_r_epoch;
+      actual_crc = o_saf_r_crc;
+      repeat (3) begin
+        @(posedge bus_clk);
+        if (!o_axi_rvalid || !o_saf_r_vld || o_saf_r_crc !== actual_crc || o_axi_rdata !== reply_data)
+          $fatal(1, "R sideband changed while backpressured");
+      end
+      @(negedge bus_clk);
+      i_axi_rready = 1;
+      @(negedge bus_clk);
+      i_axi_rready = 0;
+    end else begin
+      i_ahb_hsel = 1;
+      i_ahb_htrans = 2'b10;
+      i_ahb_haddr = address;
+      i_ahb_hwrite = wr;
+      i_saf_req_vld = 1;
+      i_saf_req_phase = phase;
+      i_saf_req_seq = seq;
+      i_saf_req_crc = crc;
+      do @(posedge bus_clk); while (!o_ahb_hreadyout);
+      @(negedge bus_clk);
+      i_ahb_hsel = 0;
+      i_ahb_htrans = 0;
+      i_ahb_hwdata = payload;
+      i_saf_data_vld = wr;
+      i_saf_data_phase = phase;
+      i_saf_data_seq = seq ^ (corrupt_half ? 16'd1 : 16'd0);
+      do @(posedge bus_clk); while (!o_ahb_hreadyout);
+      native_error = o_ahb_hresp;
+      reply_data = o_ahb_hrdata;
+      @(negedge bus_clk);
+      i_saf_data_vld = 0;
+    end
+    if (PROTOCOL != 1) begin
+      actual_valid = captured_valid;
+      actual_kind = captured_kind;
+      actual_take = captured_take;
+      actual_seq = captured_seq;
+      actual_epoch = captured_epoch;
+      actual_crc = captured_crc;
+    end
+    if (native_error !== expect_error || reply_data !== expected_data)
+      $fatal(1, "Native result addr=%h err=%b data=%h expected error=%b data=%h", address,
+             native_error, reply_data, expect_error, expected_data);
+    ctrl = {wr, expect_error, expect_take, expected_kind, 3'b0};
+    if (HDS_PACKET)
+      expected_crc = reference_crc({32'b0,8'h5a,INSTANCE,16'b0,address,seq,ctrl,expected_data},14);
+    else
+      expected_crc = reference_crc({16'b0,8'h5b,INSTANCE,EPOCH,16'b0,address,seq,ctrl,expected_data},16);
+    if (corrupt_response) expected_crc ^= 16'b1;
+    if (lost_receipt && actual_valid)
+      $fatal(1, "Expired APB request incorrectly returned a receipt");
+    if (!lost_receipt && (!actual_valid || actual_seq !== seq || actual_epoch !== EPOCH ||
+        actual_take !== expect_take || actual_kind !== expected_kind || actual_crc !== expected_crc))
+      $fatal(1,"Bad receipt addr=%h valid=%b seq=%h epoch=%h take=%b kind=%d crc=%h expected crc=%h",
+             address, actual_valid, actual_seq, actual_epoch, actual_take, actual_kind, actual_crc, expected_crc);
+    if (expect_take) begin
+      if (PROTOCOL == 1 && wr) write_sequence++;
+      else read_sequence++;
+    end
+    completed++;
+  endtask
+
+  always @(posedge bus_clk) begin
+    captured_valid <= o_saf_rsp_vld;
+    if (o_saf_rsp_vld) begin
+      captured_take <= o_saf_rsp_take;
+      captured_kind <= o_saf_rsp_kind;
+      captured_seq <= o_saf_rsp_seq;
+      captured_epoch <= o_saf_rsp_epoch;
+      captured_crc <= o_saf_rsp_crc;
+    end
+  end
+
+  task automatic reset_dut;
+    @(negedge bus_clk);
+    bus_reset = 0;
+    i_rst_n_reg = 0;
+    i_saf_inh = 1;
+    repeat (3) @(negedge bus_clk);
+    bus_reset = 1;
+    repeat (2) @(negedge i_clk_reg);
+    i_rst_n_reg = 1;
+    repeat (6) @(negedge bus_clk);
+    write_sequence = 0;
+    read_sequence = 0;
+    if (!o_saf_inhibit || o_saf_cfg_valid || o_saf_alarm[1] || o_ctrl_value !== '0)
+      $fatal(1, "Unexpected reset state");
+  endtask
+
+  initial begin
+    reset_dut();
+    if (IS_D) begin
+      access(1, CTRL, VALUE, 1, 1, 1);
+      if (o_ctrl_value !== '0) $fatal(1, "BEGIN changed primary state");
+      access(1, CTRL, VALUE, 2, 2, 1);
+      if (o_ctrl_value_inv !== ~WIDTH'(VALUE)) $fatal(1, "D mirror did not commit complement");
+    end else access(1, CTRL, VALUE, 0, 2, 1);
+    if (o_ctrl_value !== WIDTH'(VALUE) || !o_saf_inhibit) $fatal(1, "Bad committed value or early use");
+    access(0, CTRL, VALUE, 0, 0, 1);
+    access(1, PLAIN, VALUE, 0, 0, 1);
+    access(0, PLAIN, VALUE, 0, 0, 1);
+    @(negedge bus_clk);
+    i_saf_inh = 0;
+    i_saf_arm = 1;
+    repeat (3) @(negedge bus_clk);
+    i_saf_arm = 0;
+    if (!o_saf_cfg_valid || o_saf_inhibit) $fatal(1, "Checked image did not arm");
+    access(0, CTRL, VALUE, 0, 0, 1);
+    access(1, PLAIN, 32'b0, 0, 3, 0, 1);
+    repeat (3) @(negedge bus_clk);
+    if (!o_saf_inhibit || o_saf_cfg_valid || !o_saf_alarm[1] ||
+        o_plain_value !== WIDTH'(VALUE) || o_ctrl_value !== WIDTH'(VALUE)) $fatal(1, "CRC fault escaped");
+    access(0, 16'h0100, (32'h01000042 | (GUARDED ? 32'h40000 : 32'b0) | (IS_D ? 32'h20000 : 32'h10000)) &
+           (32'hffff_ffff >> (32-WIDTH)), 0, 0, 1);
+    reset_dut();
+    if (PROTOCOL != 0) begin
+      access(1, CTRL, VALUE, IS_D ? 1 : 0, 3, 0, 0, 1);
+      if (!o_saf_alarm[1] || o_ctrl_value !== '0) $fatal(1, "Write half/beat mismatch escaped");
+      reset_dut();
+    end
+    if (IS_D) begin
+      access(1, CTRL, VALUE, 1, 1, 1);
+      access(1, CTRL, VALUE ^ 32'd1, 2, 3, 1);
+      if (!o_saf_alarm[1] || o_ctrl_value !== '0) $fatal(1, "Mismatched CONFIRM escaped");
+      reset_dut();
+    end
+    force u_dut.reg_ctrl_value = WIDTH'(1);
+    repeat (3) @(negedge bus_clk);
+    if (!o_saf_alarm[1] || !o_saf_inhibit || !o_saf_cause[7]) $fatal(1, "State upset escaped");
+    release u_dut.reg_ctrl_value;
+    reset_dut();
+    if (GUARDED) begin
+      i_saf_test_en = 1;
+      if (WIDTH == 32) begin
+        access(1, 16'h011c, (IS_D ? 32'h8000_0004 : 32'h8000_0003), 0, 3, 1);
+        if (o_saf_alarm[1]) $fatal(1, "Locked injector raised a fatal alarm");
+        access(1, 16'h0118, 32'hc5af_5a3c, 0, 0, 1);
+        access(1, 16'h011c, (IS_D ? 32'h8000_0004 : 32'h8000_0003), 0, 0, 1);
+      end else begin
+        i_saf_test_sel = IS_D ? 4 : 3;
+        i_saf_test_key = 32'hc5af_5a3c;
+        i_saf_inject = 1;
+      end
+      repeat (5) @(negedge bus_clk);
+      if (!o_saf_alarm[1] || !o_saf_cause[7]) $fatal(1, "Guarded storage detector did not fire");
+      i_saf_inject = 0;
+      reset_dut();
+      if (WIDTH == 32) begin
+        access(1, 16'h0118, 32'hc5af_5a3c, 0, 0, 1);
+        access(1, 16'h011c, 32'h8000_0007, 0, 0, 1);
+        access(0, CTRL, 32'b0, 0, 0, 1, 0, 0, 1);
+        i_saf_kill = 1;
+        repeat (3) @(negedge bus_clk);
+        if (!o_saf_alarm[1] || !o_saf_inhibit) $fatal(1, "Requester fence did not inhibit");
+        i_saf_kill = 0;
+        reset_dut();
+        access(1, 16'h0118, 32'hc5af_5a3c, 0, 0, 1);
+        access(1, 16'h011c, 32'h8000_0006, 0, 0, 1);
+        access(0, CTRL, 32'b0, 0, 3, 0, 0, 0, 0, PROTOCOL == 0);
+        repeat (6) @(negedge bus_clk);
+        if (!o_saf_alarm[1] || !o_saf_inhibit || !o_saf_cause[5]) $fatal(1, "Progress watchdog fault escaped");
+      end
+      i_saf_test_en = 0;
+      reset_dut();
+    end else begin
+      access(0, 16'(16'h0100 + 6*LANES), 32'b0, 0, 3, 1);
+    end
+    if (PROTOCOL != 0) begin
+      -> fifo_fault;
+      repeat (6) @(negedge bus_clk);
+      if (!o_saf_alarm[1] || !o_saf_inhibit) $fatal(1, "FIFO pointer/occupancy fault escaped");
+      reset_dut();
+    end
+    if (ASYNC) begin
+      @(negedge bus_clk);
+      i_rst_n_reg = 0;
+      #1;
+      if (!o_saf_inhibit || o_saf_cfg_valid) $fatal(1,"Independent reset failed to inhibit");
+    end
+    $display("PASS safety protocol=%0d async=%0d D=%0d width=%0d endian=%0d completed=%0d",
+             PROTOCOL, ASYNC, IS_D, WIDTH, ENDIAN, completed);
+    $finish;
+  end
+  initial begin
+    #200000;
+    $fatal(1, "Safety regression timed out");
+  end
+endmodule
+

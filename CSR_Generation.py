@@ -42,6 +42,9 @@
 #--------------------------------------------------------------------
 
 import argparse
+from pathlib import Path
+from CSR_Safety_Generation import (SAFETY_KEYS, SafetyProfile, add_fifo_checks,
+                                   checked_profile, declare_module_signals)
 import getpass
 import json
 import os
@@ -115,7 +118,7 @@ def range_text(width):
     return f"[{width - 1}:0]" if width > 1 else ""
 
 
-def apply_vlsit_rtl_style(rtl, project, author):
+def apply_vlsit_rtl_style(rtl, project, author, safety=False):
     """Apply rule-compliant naming and parameter documentation to generated RTL."""
     names = {
         "LPARA_PMU_COUNT_LO_OFFSET_STRIDE": "LPARA_PMU_CNT_LO_STRIDE",
@@ -149,7 +152,8 @@ def apply_vlsit_rtl_style(rtl, project, author):
         "                      : ((w_issue_wr & (PARA_WSTRB_MODE == 32'd1) & ~(&w_issue_wstrb))\n"
         "                         ? 2'(LPARA_AXI_RESP_SLVERR) : 2'(LPARA_AXI_RESP_OKAY)));\n"
     )
-    rtl = re.sub(r"  assign w_issue_resp = .*?;\n", issue_response, rtl, count=1, flags=re.S)
+    if not safety:
+        rtl = re.sub(r"  assign w_issue_resp = .*?;\n", issue_response, rtl, count=1, flags=re.S)
     rtl = rtl.replace("w_issue_resp == LPARA_AXI_RESP_OKAY",
                       "w_issue_resp == 2'(LPARA_AXI_RESP_OKAY)")
     comment_points = (
@@ -1077,10 +1081,14 @@ class sfr:
             sys.exit(1)
         self.rtl = ''
         self.reg_list = reg_list
+        safety = self.config.get('safety')
+        self.safety = SafetyProfile(safety, self.protocol_name, data_wd, async_option, reg_list) if safety else None
         self.gen_port_logic_rtl()
 
     def gen_port_logic_rtl(self):
         groups = list(self.protocol.port_groups)
+        if self.safety:
+            groups.append(port_group("Trusted safety companion and SoC reaction", self.safety.ports(port)))
         if self.reg_event_sideband:
             groups.append(port_group("Register transaction event sideband", [
                 port("o_reg_rd_en", "output", 1),
@@ -1090,7 +1098,8 @@ class sfr:
         for r in self.reg_list:
             if r.port_list:
                 title = f"Register bank {r.name}" if isinstance(r, parameterized_register) else f"Register {r.name}"
-                groups.append(port_group(title, r.port_list))
+                mirror_ports = self.safety.output_ports(r, port) if self.safety else []
+                groups.append(port_group(title, r.port_list + mirror_ports))
         self.port_rtl = ports_rtl(groups)
         self.logic_rtl = ''
         for l in self.protocol.logic_list:
@@ -1172,9 +1181,18 @@ class sfr:
         parameter_lines = []
         for r in self.reg_list:
             localparam_offset += r.lcparam
-            reg_rtl += r.rtl
-            reg_we += r.we_rtl
-            reg_rd += r.rd_rtl
+            if self.safety and r in self.safety.protected:
+                reg_rtl += r.rtl.replace(f"(w_we_{r.name} &", f"(w_we_{r.name} & w_saf_commit_{r.name} &")
+            else:
+                reg_rtl += r.rtl
+            if self.safety:
+                # A field enable must agree with both the bus decode and the checked address.
+                qualifier = " (32'(reg_addr) == w_saf_expected_addr) & "
+                reg_we += r.we_rtl.replace("w_wr_en & ", "w_wr_en &" + qualifier)
+                reg_rd += r.rd_rtl.replace("w_rd_en & ", "w_rd_en &" + qualifier)
+            else:
+                reg_we += r.we_rtl
+                reg_rd += r.rd_rtl
             if isinstance(r, parameterized_register):
                 parameter_lines.append(
                     f"  // Parameter Description: number of generated {r.name} registers.\n"
@@ -1187,11 +1205,31 @@ class sfr:
         else:
             localparam_offset = localparam_offset[:-2] + "\n"
         self.protocol.prdata_rtl(self.reg_list)
+        access = self.protocol.access
+        transfer = self.protocol.rtl_rw
+        read_decode = self.protocol.rtl_prdata
+        clock_assign = self.protocol.clock_assign
+        safety_declarations = ""
+        if self.safety:
+            clock_assign = "".join(line for line in clock_assign.splitlines(keepends=True)
+                                   if "assign w_rst_n_reg" not in line)
+            if self.protocol_name == "APB4":
+                access = self.safety.apb()
+                transfer = ""
+                read_decode = read_decode.split("  // Read response storage", 1)[0]
+            elif self.protocol_name == "AXI4-Lite":
+                access = self.safety.axil(access)
+            else:
+                access = self.safety.ahb(access)
+            access += self.safety.guard()
+            safety_declarations, access = declare_module_signals(access)
         enables_part = ""
         if reg_we or reg_rd:
             enables_part = f"\n  // Per-register write/read address enables.\n{reg_we}{reg_rd}"
         if self.reg_event_sideband:
-            terms = [f"(|w_we_{r.name})" for r in self.reg_list if r.has_we]
+            terms = [f"(w_we_{r.name} && w_saf_commit_{r.name})"
+                     if self.safety and r in self.safety.protected else f"(|w_we_{r.name})"
+                     for r in self.reg_list if r.has_we]
             wr_expr = "\n    | ".join(terms) if terms else "1'b0"
             enables_part += f"""
   // Register transaction events are qualified by the captured APB transfer.
@@ -1206,6 +1244,8 @@ class sfr:
     {wr_expr};
   assign o_reg_wr_addr = o_reg_wr_en ? reg_addr : '0;
 """
+            if self.safety:
+                enables_part = enables_part.replace(f"    {wr_expr};", f"    (|reg_wstrb) & ({wr_expr});")
         parameter_lines.insert(0,
             "  // Parameter Description: select same-clock or asynchronous bus-to-register crossing logic.\n"
             "  // Parameter values: 0 (synchronous) or 1 (asynchronous); default follows the workbook.\n"
@@ -1221,10 +1261,10 @@ module {self.module_name} #(
 {self.port_rtl});
 
   // Internal signal declarations
-{self.logic_rtl}
+{self.logic_rtl}{safety_declarations}
   // The parameter selects the register clock/reset for the chosen bus front end.
-{self.protocol.clock_assign}
-{self.protocol.access}{enables_part}{self.protocol.rtl_rw}{reg_rtl}{self.protocol.rtl_prdata}
+{clock_assign}
+{access}{enables_part}{transfer}{reg_rtl}{read_decode}
 endmodule
 '''
         self.rtl = header + body
@@ -1291,6 +1331,8 @@ def read_workbook(path, sheet_name):
     start_reg = 0
     reg_list = []
     cfg = {}
+    safety_config = {}
+    safety_columns = {}
     start_col = 0
     reg_col = start_col
     offset_col = start_col + 1
@@ -1311,7 +1353,12 @@ def read_workbook(path, sheet_name):
                 if 'Table - Configuration' in str(cell(row, start_col)):
                     start_config = 1
             else:
-                label = str(cell(row, start_col))
+                label = str(cell(row, start_col)).strip()
+                if label in SAFETY_KEYS:
+                    key = SAFETY_KEYS[label]
+                    if key in safety_config:
+                        raise ValueError(f"duplicate safety setting: {label}")
+                    safety_config[key] = cell(row, start_col + 1)
                 if 'Module Name' in label:
                     cfg['module_name'] = cell(row, start_col + 1)
                 if 'Protocol' in label:
@@ -1336,6 +1383,12 @@ def read_workbook(path, sheet_name):
                     cfg['reg_event_sideband'] = int(cell(row, start_col + 1))
                 if 'REGISTER' in label:
                     start_reg = 1
+                    for col, header in enumerate(ws[row]):
+                        key = str(header.value).strip().upper()
+                        if key in {"SAFETY_CLASS", "SAFE_VALUE", "SAFETY_REQ_ID", "SAFETY_OWNER", "SAFETY_CONSUMER"}:
+                            if key in safety_columns:
+                                raise ValueError(f"duplicate safety column: {key}")
+                            safety_columns[key] = col
         else:
             if cell(row, 0) is not None:
                 reg_name = cell(row, reg_col)
@@ -1344,7 +1397,8 @@ def read_workbook(path, sheet_name):
                                  "repeat_mode": cell(row, repeat_mode_col),
                                  "repeat_count": cell(row, repeat_count_col),
                                  "offset_stride": cell(row, offset_stride_col),
-                                 "max_count": cell(row, max_count_col)})
+                                 "max_count": cell(row, max_count_col),
+                                 "safety": {key: cell(row, col) for key, col in safety_columns.items()}})
             else:
                 if not raw_regs:
                     continue
@@ -1354,6 +1408,7 @@ def read_workbook(path, sheet_name):
                     continue    # an empty row of the sheet is not a field
                 raw_regs[-1]["bits"].append((bit_name, bit_field, cell(row, bit_type_col),
                                              cell(row, reset_col), cell(row, des_col)))
+    cfg["safety_config"] = safety_config
     return cfg, raw_regs
 
 
@@ -1371,7 +1426,10 @@ def main():
     print("Start the CSR Generation!")
     print("The register configured will be shown below!")
     script_path = os.path.dirname(os.path.realpath(__file__))
-    cfg, raw_regs = read_workbook(args.workbook, args.sheet)
+    try:
+        cfg, raw_regs = read_workbook(args.workbook, args.sheet)
+    except ValueError as exc:
+        parser.error(str(exc))
     for key in ('module_name', 'protocol', 'data_wd', 'addr_wd', 'async_option'):
         if key not in cfg:
             print(f"ERROR: the configuration table of the sheet {args.sheet} has no value for {key}")
@@ -1472,6 +1530,21 @@ def main():
         if mode not in {"NONE", "FIXED", "PARAMETERIZED"}:
             print(f"ERROR: register {base_name} REPEAT MODE must be NONE, FIXED, or PARAMETERIZED; got {mode!r}")
             sys.exit(1)
+        metadata = rr["safety"]
+        safety_class = str(metadata.get("SAFETY_CLASS") or "QM").strip().upper()
+        if safety_class not in {"QM", "SAFETY"}:
+            parser.error(f"{base_name}: SAFETY_CLASS must be QM or SAFETY")
+        if safety_class == "SAFETY" and mode != "NONE":
+            parser.error(f"{base_name}: protected words cannot be repeated")
+        if safety_class == "QM" and any(meta not in (None, "") for key, meta in metadata.items() if key != "SAFETY_CLASS"):
+            parser.error(f"{base_name}: safety word metadata requires SAFETY_CLASS=SAFETY")
+        safety_metadata = {
+            "class": safety_class,
+            "safe_value": metadata.get("SAFE_VALUE"),
+            "requirement": str(metadata.get("SAFETY_REQ_ID") or "").strip(),
+            "owner": str(metadata.get("SAFETY_OWNER") or "").strip(),
+            "consumer": str(metadata.get("SAFETY_CONSUMER") or "").strip(),
+        }
 
         repeat_count = rr.get("repeat_count")
         stride_value = rr.get("offset_stride")
@@ -1572,6 +1645,7 @@ def main():
                                reset=rr["reset"], description=rr["description"],
                                bit_list=make_bit_list(register_name), clock=clock, reset_n=reset_n)
                 reg.repeat_mode = mode
+                reg.safety_metadata = safety_metadata
                 reg.count_default = count
                 reg.offset_stride = stride
                 reg.max_count = count
@@ -1592,6 +1666,7 @@ def main():
                                          offset_stride=stride, max_count=max_count,
                                          vlsit_style=args.vlsit_style)
             reg.repeat_mode = mode
+            reg.safety_metadata = safety_metadata
             reg_list.append(reg)
         else:
             if base_name in generated_names:
@@ -1602,6 +1677,7 @@ def main():
                            description=rr["description"], bit_list=make_bit_list(base_name),
                            clock=clock, reset_n=reset_n)
             reg.repeat_mode = mode
+            reg.safety_metadata = safety_metadata
             reg.count_default = 1
             reg.offset_stride = word_bytes
             reg.max_count = 1
@@ -1617,11 +1693,28 @@ def main():
             print(f"ERROR: generated localparam name collision: {', '.join(sorted(collisions))}")
             sys.exit(1)
         localparam_names.update(names)
+    try:
+        cfg["safety"] = checked_profile(cfg["safety_config"], address_width, data_width, address_slots, reg_list, parse_number)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if cfg["safety"] and cfg["module_name"] == "m_csr_safety_guard":
+        parser.error("module name collides with the safety guard model")
     s = sfr(cfg['module_name'], cfg['addr_wd'], cfg['data_wd'], reg_list, cfg['protocol'], cfg['async_option'],
             sheet=args.sheet, project=args.project, author=args.author, config=cfg)
     s.gen_rtl()
     if args.vlsit_style:
-        s.rtl = apply_vlsit_rtl_style(s.rtl, args.project, s.author)
+        rtl = s.rtl
+        if s.safety:
+            # The top formatter also translates legacy FIFO formal names.
+            # Keep the shared safety models' ABI independent of the top format.
+            rtl = re.sub(
+                r"\bm_csr_(?:safe_(?:async|sync)_fifo|safety_guard)\b[^;]+;",
+                lambda match: re.sub(r"\.(\w+)\s*\(", r".csr_safety_formal_\1(", match[0]),
+                rtl,
+            )
+        s.rtl = apply_vlsit_rtl_style(rtl, args.project, s.author, safety=bool(s.safety))
+        if s.safety:
+            s.rtl = s.rtl.replace(".csr_safety_formal_", ".")
 
     out = os.path.abspath(args.out)
     print("The output path: ", out)
@@ -1632,6 +1725,9 @@ def main():
         f.write(s.rtl)
     models_path = rtl_path + '/models'
     os.makedirs(models_path, exist_ok=True)
+    if s.safety:
+        guard = Path(script_path) / "models" / "m_csr_safety_guard.sv"
+        (Path(models_path) / guard.name).write_bytes(guard.read_bytes())
     sync_model = SYNC_MODEL
     if args.vlsit_style:
         sync_model = apply_vlsit_sync_model_style(sync_model, args.project, s.author)
@@ -1652,23 +1748,32 @@ def main():
     with open(rtl_path + '/filelist.f', 'w') as f:
         f.write('// filelist.f - generated by APB-CSR-Generator; paths are relative to the folder of this file.\n')
         f.write(f'models/{SYNC_MODULE}.sv\n')
+        if s.safety:
+            f.write('models/m_csr_safety_guard.sv\n')
         if s.protocol_name in {'AXI4-Lite', 'AHB-Lite'}:
-            f.write(f'models/{ASYNC_FIFO_MODULE}.sv\n')
-            f.write(f'models/{SYNC_FIFO_MODULE}.sv\n')
+            for model in (ASYNC_FIFO_MODULE, SYNC_FIFO_MODULE):
+                name = model.replace("m_csr_", "m_csr_safe_", 1) if s.safety else model
+                f.write(f'models/{name}.sv\n')
         f.write(s.module_name + '.sv\n')
     if s.protocol_name in {'AXI4-Lite', 'AHB-Lite'}:
-        fifo_model_path = models_path + '/' + ASYNC_FIFO_MODULE + '.sv'
+        async_name = ASYNC_FIFO_MODULE.replace("m_csr_", "m_csr_safe_", 1) if s.safety else ASYNC_FIFO_MODULE
+        sync_name = SYNC_FIFO_MODULE.replace("m_csr_", "m_csr_safe_", 1) if s.safety else SYNC_FIFO_MODULE
+        fifo_model_path = models_path + '/' + async_name + '.sv'
         with open(fifo_model_path, 'w') as f:
             fifo_rtl = ASYNC_FIFO_MODEL
-            if args.vlsit_style:
+            if s.safety:
+                fifo_rtl = add_fifo_checks(fifo_rtl, asynchronous=True)
+            if args.vlsit_style and not s.safety:
                 fifo_rtl = apply_vlsit_fifo_model_style(
                     fifo_rtl, args.project, s.author,
                     "Dual-clock first-word-fall-through FIFO for CSR bus requests and responses.", True)
             f.write(fifo_rtl)
-        sync_fifo_model_path = models_path + '/' + SYNC_FIFO_MODULE + '.sv'
+        sync_fifo_model_path = models_path + '/' + sync_name + '.sv'
         with open(sync_fifo_model_path, 'w') as f:
             fifo_rtl = SYNC_FIFO_MODEL
-            if args.vlsit_style:
+            if s.safety:
+                fifo_rtl = add_fifo_checks(fifo_rtl, asynchronous=False)
+            if args.vlsit_style and not s.safety:
                 fifo_rtl = apply_vlsit_fifo_model_style(
                     fifo_rtl, args.project, s.author,
                     "Single-clock first-word-fall-through FIFO for CSR bus requests and responses.", False)
@@ -1679,6 +1784,10 @@ def main():
     os.makedirs(debug_path, exist_ok=True)
     with open(debug_path + '/debug.json', 'w') as f:
         f.write(s.json)
+    if s.safety:
+        manifest = dict(module=s.module_name, address_width=address_width, **s.safety.manifest())
+        (Path(debug_path) / "safety_manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print("End of the CSR generation! Thank you.")
 
 
