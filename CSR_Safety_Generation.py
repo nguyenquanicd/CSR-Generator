@@ -98,8 +98,11 @@ def extend_fifo(text, instance, stem, tail_width, asil_d):
                 raise ValueError(f"Missing legacy {port_name} in {instance}")
             body = body.replace(old, f".{port_name}({extended})")
         fault_ports = f", .o_saf_fault_wr(w_saf_{stem}_wr_fault), .o_saf_fault_rd(w_saf_{stem}_rd_fault));"
+        safety_parameters = f".PARA_SAFETY_D(1'b{int(asil_d)}), "
+        if not asil_d and stem.endswith("_rsp") and "m_csr_sync_fifo" in head:
+            safety_parameters += ".PARA_SAFETY_RESPONSE(1'b1), "
         safe_head = head.replace("m_csr_", "m_csr_safe_", 1).replace(
-            ".PARA_DATA_W(", f".PARA_SAFETY_D(1'b{int(asil_d)}), .PARA_DATA_W(")
+            ".PARA_DATA_W(", safety_parameters + ".PARA_DATA_W(")
         return f"{safe_head}{width} + 32'd{tail_width}{body[:-2]}{fault_ports}"
     result, count = re.subn(pattern, extend, text, flags=re.S)
     if count != 2:
@@ -820,8 +823,11 @@ def add_fifo_checks(rtl, asynchronous):
     if count != 1:
         raise ValueError("Missing FIFO output port for safety monitoring")
     rtl = rtl.replace("module m_csr_", "module m_csr_safe_", 1)
+    safety_parameters = "  parameter bit PARA_SAFETY_D = 1'b0,\n"
+    if not asynchronous:
+        safety_parameters += "  parameter bit PARA_SAFETY_RESPONSE = 1'b0,\n"
     rtl = rtl.replace("  parameter logic [31:0] PARA_DATA_W",
-                      "  parameter bit PARA_SAFETY_D = 1'b0,\n  parameter logic [31:0] PARA_DATA_W", 1)
+                      safety_parameters + "  parameter logic [31:0] PARA_DATA_W", 1)
     if asynchronous:
         shadow = """
   wire w_saf_wr_independent, w_saf_rd_independent;
@@ -868,6 +874,11 @@ def add_fifo_checks(rtl, asynchronous):
   assign o_saf_fault_rd = i_rst_n_rd && (w_saf_rd_error || reg_saf_rd_fault);
 """
     else:
+        rtl = rtl.replace("  assign o_r_valid = (reg_count != '0);",
+                          "  wire [LPARA_CNT_W-1:0] w_saf_flow_count;\n"
+                          "  assign o_r_valid = (w_saf_flow_count != '0);", 1)
+        rtl = rtl.replace("  assign o_w_ready = (reg_count <",
+                          "  assign o_w_ready = (w_saf_flow_count <", 1)
         shadow = """
   wire w_saf_independent;
   if (PARA_SAFETY_D) begin : g_saf_shadow
@@ -895,8 +906,34 @@ def add_fifo_checks(rtl, asynchronous):
   end
   assign w_saf_independent = (reg_wr_ptr != ~reg_saf_wr_inv) || (reg_rd_ptr != ~reg_saf_rd_inv) ||
       (reg_count != w_saf_ref_count) || (o_w_ready != w_saf_ref_ready) || (o_r_valid != w_saf_ref_valid);
+  assign w_saf_flow_count = reg_count;
+  end else if (PARA_SAFETY_RESPONSE) begin : g_saf_response_phase
+    (* keep = "true" *) logic reg_saf_wrap_phase, reg_saf_wrap_phase_inv;
+    wire w_saf_wr_wrap = w_wr_hs && (reg_wr_ptr == LPARA_PTR_W'(PARA_DEPTH - 32'd1));
+    wire w_saf_rd_wrap = w_rd_hs && (reg_rd_ptr == LPARA_PTR_W'(PARA_DEPTH - 32'd1));
+    wire w_saf_phase_bad = (reg_saf_wrap_phase == reg_saf_wrap_phase_inv);
+    wire w_saf_full = (reg_count == LPARA_CNT_W'(PARA_DEPTH));
+    wire w_saf_alias_boundary = (reg_wr_ptr == reg_rd_ptr) && ((reg_count == '0) || w_saf_full);
+
+    // Equal pointers alias empty and full. The relative wrap phase distinguishes them.
+    always_ff @(posedge i_clk or negedge i_rst_n) begin
+      if (!i_rst_n) begin
+        reg_saf_wrap_phase <= 1'b0;
+        reg_saf_wrap_phase_inv <= 1'b1;
+      end else if (w_saf_wr_wrap ^ w_saf_rd_wrap) begin
+        reg_saf_wrap_phase <= ~reg_saf_wrap_phase;
+        reg_saf_wrap_phase_inv <= ~reg_saf_wrap_phase_inv;
+      end
+    end
+
+    assign w_saf_independent = w_saf_phase_bad || (w_saf_alias_boundary &&
+        (reg_saf_wrap_phase != w_saf_full));
+    // A healthy phase code preserves the original handshake for a count alias in either direction.
+    assign w_saf_flow_count = (w_saf_alias_boundary && !w_saf_phase_bad)
+        ? (reg_saf_wrap_phase ? LPARA_CNT_W'(PARA_DEPTH) : '0) : reg_count;
   end else begin : g_saf_no_shadow
     assign w_saf_independent = 1'b0;
+    assign w_saf_flow_count = reg_count;
   end
 """
         monitor = f"""
