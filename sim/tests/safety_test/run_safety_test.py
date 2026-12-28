@@ -77,33 +77,37 @@ def assert_bad_workbooks(work, profile):
     print(f"PASS {len(tests)} invalid workbook cases", flush=True)
 
 
-def simulator(filelist, tb, case, iverilog, vvp):
+def simulator(filelist, tb, case, iverilog, vvp, top="tb_safety_profile", pass_marker="PASS safety"):
     folder = filelist.parent.parent
     # Icarus needs filelist paths relative to its working directory.
     executable = folder / f"{case}.vvp"
     executable.unlink(missing_ok=True)
     srcs = [line for line in filelist.read_text(encoding="utf-8").splitlines() if line and not line.startswith("//")]
     compile_result = subprocess.run(
-        [iverilog, "-g2012", "-s", "tb_safety_profile", "-o", str(executable), str(tb), *srcs],
+        [iverilog, "-g2012", "-s", top, "-o", str(executable), str(tb), *srcs],
         cwd=filelist.parent, capture_output=True, text=True, errors="replace", timeout=180,
     )
     text = compile_result.stdout + compile_result.stderr
-    (folder / "compile.log").write_text(text, encoding="utf-8")
+    log_prefix = "" if top == "tb_safety_profile" else f"{top}."
+    compile_log = folder / f"{log_prefix}compile.log"
+    compile_log.write_text(text, encoding="utf-8")
     # Some Windows Icarus builds exit with a host exception after emitting a valid VVP file.
     host_exception_after_emit = (
         os.name == "nt" and compile_result.returncode in {3221225477, -1073741819, 1}
         and executable.is_file() and not re.search(r"\b(?:error|fatal):", text, re.I)
     )
     if compile_result.returncode and not host_exception_after_emit:
-        raise RuntimeError(f"{case}: compile failed; see {folder / 'compile.log'}\n{text[-2000:]}")
+        raise RuntimeError(f"{case}: compile failed; see {compile_log}\n{text[-2000:]}")
     result = subprocess.run(
         [vvp, str(executable)], cwd=folder, capture_output=True, text=True, errors="replace", timeout=60,
     )
     text = result.stdout + result.stderr
-    (folder / "run.log").write_text(text, encoding="utf-8")
-    if result.returncode or "PASS safety" not in text:
-        raise RuntimeError(f"{case}: simulation failed; see {folder / 'run.log'}\n{text[-2200:]}")
-    return f"{case}: {next(line for line in text.splitlines() if line.startswith('PASS safety'))}"
+    run_log = folder / f"{log_prefix}run.log"
+    run_log.write_text(text, encoding="utf-8")
+    passed = next((line for line in text.splitlines() if line.startswith(pass_marker)), None)
+    if result.returncode or passed is None:
+        raise RuntimeError(f"{case}: simulation failed; see {run_log}\n{text[-2200:]}")
+    return f"{case}: {passed}"
 
 
 def main():
@@ -132,6 +136,7 @@ def main():
     id_by_endian = {"LITTLE": 0, "BE8": 1, "BE32": 2}
     template = (HERE / "tb_safety_profile.sv.in").read_text(encoding="utf-8")
     cases = []
+    response_fifo_filelist = None
     sweep = [(*variant, clock, safety, True)
              for variant, clock, safety in product(variants, (0, 1), ("ASIL_B", "ASIL_D"))]
     sweep += [(protocol, 32, "SINGLE", "LITTLE", 0, safety, False)
@@ -150,7 +155,10 @@ def main():
             "PROTOCOL": id_by_protocol[protocol], "ENDIAN": id_by_endian[endian], "GUARDED": int(guarded),
         }
         tb.write_text(re.sub(r"@(\w+)@", lambda m: str(replacements[m[1]]), template), encoding="utf-8")
-        cases.append((folder / "RTL" / "filelist.f", tb, label, iverilog, vvp))
+        filelist = folder / "RTL" / "filelist.f"
+        cases.append((filelist, tb, label, iverilog, vvp))
+        if response_fifo_filelist is None and protocol != "APB4" and not asynchronous and profile == "ASIL_B":
+            response_fifo_filelist = filelist
     if not cases:
         parser.error("no case matched --case")
 
@@ -164,6 +172,13 @@ def main():
                 errors.append(str(exc))
                 print(exc, flush=True)
     print(f"{len(cases)-len(errors)}/{len(cases)} safety configurations passed", flush=True)
+    if response_fifo_filelist is not None:
+        try:
+            print(simulator(response_fifo_filelist, HERE / "tb_sync_response_fifo.sv", "sync_response_fifo",
+                            iverilog, vvp, "tb_sync_response_fifo", "PASS sync ASIL-B response FIFO"), flush=True)
+        except RuntimeError as exc:
+            print(exc, flush=True)
+            return 1
     return bool(errors)
 
 
