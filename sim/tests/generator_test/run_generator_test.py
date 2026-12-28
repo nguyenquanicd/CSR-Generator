@@ -5,6 +5,7 @@ Runs the tool on the golden workbook and on bad inputs; checks files, ports, exi
 Usage : python run_generator_test.py [WORKBOOK]   (default: CSR_GOLDEN_FORMAT.xlsx)
 Needs : Python 3 and openpyxl. Exit 0 when every check passes.
 """
+import json
 import os
 import re
 import shutil
@@ -24,8 +25,8 @@ def check(name, ok, detail=''):
     print('%s  %s %s' % ('PASS' if ok else 'FAIL', name, detail))
 
 
-def run(args, cwd=None):
-    return subprocess.run([sys.executable, TOOL] + args, capture_output=True, text=True, cwd=cwd)
+def run(args, cwd=None, env=None):
+    return subprocess.run([sys.executable, TOOL] + args, capture_output=True, text=True, cwd=cwd, env=env)
 
 
 def ports_of(sv):
@@ -188,6 +189,61 @@ def main():
     w7.save(side)
     r = run([side, sheet0, '--out', os.path.join(tmp, 's2')])
     check('Register Event Sideband = 2: exit status 1 and a message', r.returncode == 1 and 'Register Event Sideband' in r.stdout)
+
+    probe_book = openpyxl.Workbook()
+    probe = probe_book.active
+    probe.append(['Table - Configuration'])
+    probe_options = {
+        'Module Name': 'csr_probe', 'Protocol': 'APB4', 'Data Width': 32,
+        'Address Width': 16, 'Asynchronous': 0, 'Read Outstanding Depth': 2,
+        'Write Outstanding Depth': 2, 'Register Event Sideband': 0,
+    }
+    for label, value in probe_options.items():
+        probe.append([label, value])
+    probe.append(['REGISTER', 'OFFSET', 'BIT NAME', 'BIT', 'TYPE', 'RESET', 'DESC'])
+    probe.append(['ctrl', 0])
+    probe.append([None, None, 'value', '[31:0]', 'rw', 0])
+    probe_path = os.path.join(tmp, 'workbook_validation.xlsx')
+    for row, (label, value) in enumerate(probe_options.items(), start=2):
+        if not isinstance(value, int):
+            continue
+        probe.cell(row, 2).value = value + 0.5
+        probe_book.save(probe_path)
+        out = os.path.join(tmp, 'fractional_%d' % row)
+        r = run([probe_path, probe.title, '--out', out])
+        check('%s: fractional value is rejected' % label,
+              r.returncode != 0 and label in r.stdout and 'integer' in r.stdout and not os.path.exists(out))
+        probe.cell(row, 2).value = value
+
+    probe.cell(2, 2).value = 'module'
+    probe_book.save(probe_path)
+    out = os.path.join(tmp, 'reserved_module')
+    r = run([probe_path, probe.title, '--out', out])
+    check('Module Name: reserved SystemVerilog keyword is rejected',
+          r.returncode != 0 and 'reserved SystemVerilog keyword' in r.stderr and not os.path.exists(out))
+
+    probe.cell(2, 2).value = 'm_csr_sync'
+    probe_book.save(probe_path)
+    out = os.path.join(tmp, 'support_collision')
+    r = run([probe_path, probe.title, '--out', out])
+    check('Module Name: duplicate generated synchronizer is rejected',
+          r.returncode != 0 and 'collides with a generated support module' in r.stderr and not os.path.exists(out))
+
+    probe.cell(2, 2).value = 'Module'
+    probe_book.save(probe_path)
+    probe_book.close()
+    out = os.path.join(tmp, 'headless')
+    env = {key: value for key, value in os.environ.items() if key not in {'LOGNAME', 'USER', 'LNAME', 'USERNAME'}}
+    r = run([probe_path, probe.title, '--out', out, '--author', 'Headless CSR test'], env=env)
+    metadata = {}
+    if r.returncode == 0:
+        with open(os.path.join(out, 'Debug', 'debug.json'), encoding='utf-8') as debug:
+            metadata = json.load(debug)
+    check('Headless generation preserves explicit author and produces RTL for case-sensitive identifiers',
+          r.returncode == 0 and metadata.get('Author') == 'Headless CSR test' and bool(metadata.get('Generator'))
+          and os.path.isfile(os.path.join(out, 'RTL', 'Module.sv')),
+          r.stderr.strip() if r.returncode else '')
+
     shutil.rmtree(tmp, ignore_errors=True)
     print('RESULT: %s (%d of %d checks)' % ('PASS' if all(results) else 'FAIL', sum(results), len(results)))
     return 0 if all(results) else 1

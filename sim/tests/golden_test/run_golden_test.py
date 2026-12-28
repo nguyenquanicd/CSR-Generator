@@ -113,13 +113,19 @@ def body(text):
 def simulate(iverilog, vvp, rtl_files, cfg, workdir, sideband=False):
     asyn, mc, papb, preg = cfg
     vvp_file = os.path.join(workdir, 'sim.vvp')
+    Path(vvp_file).unlink(missing_ok=True)
     cmd = [iverilog, '-g2012', '-P', 'tb_csr_golden.ASYNC=%d' % asyn, '-P', 'tb_csr_golden.MC=%d' % mc,
            '-P', 'tb_csr_golden.P_APB=%d' % papb, '-P', 'tb_csr_golden.P_REG=%d' % preg,
            '-s', 'tb_csr_golden', '-o', vvp_file] + rtl_files + [TB]
     if sideband:
         cmd.insert(2, '-DCSR_EVENT_SIDEBAND')
     c = run(cmd)
-    if c.returncode != 0:
+    # Some Windows OSS CAD Suite builds exit after writing a complete VVP file.
+    # Only accept that case when this run emitted a file and vvp can execute it.
+    diagnostics = c.stdout + c.stderr
+    host_exception = (os.name == 'nt' and c.returncode in {1, -1073741819, 3221225477}
+                      and not re.search(r'\b(?:error|fatal):|\bsyntax error|\bassert:', diagnostics, re.I))
+    if not os.path.isfile(vvp_file) or (c.returncode != 0 and not host_exception):
         return False, 'Icarus compile failed (exit %d): %s' % (c.returncode, c.stderr[-400:]), False
     r = run([vvp, vvp_file])
     last = [l for l in r.stdout.splitlines() if l.startswith('TB ')]

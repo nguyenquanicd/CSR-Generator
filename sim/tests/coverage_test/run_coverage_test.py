@@ -389,9 +389,9 @@ def main() -> int:
     results: list[dict[str, object]] = []
     try:
         for folder, sheet, dut, protocol, workbook, testbench in example_specs:
-            example_dir = REPO_ROOT / "examples" / folder
-            run_generator(workbook, sheet, example_dir, env)
-            rtl_root = example_dir / "RTL"
+            generated = run_dir / "generated" / folder
+            run_generator(workbook, sheet, generated, env)
+            rtl_root = generated / "RTL"
             module = rtl_root / f"{dut}.sv"
             if not module.is_file():
                 raise RuntimeError(f"Generator did not create the expected module: {module}")

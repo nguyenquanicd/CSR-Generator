@@ -5,6 +5,7 @@ where Verilator can elaborate a design but its generated make command is broken.
 It supports the timing-enabled C++ models used by the CSR regressions.
 """
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -37,6 +38,10 @@ def build_and_run(verilator, top, rtl_files, parameter_args, obj_dir, env,
         return False, "VERILATOR_ROOT is not a valid Verilator support directory"
     if not compiler:
         return False, "g++ was not found; direct Verilator build fallback is unavailable"
+    compiler = Path(compiler).resolve()
+    env = env.copy()
+    # MinGW's cc1plus and the model executable need the compiler's runtime DLLs.
+    env["PATH"] = os.pathsep.join(filter(None, (str(compiler.parent), env.get("PATH"))))
 
     codegen = [
         str(verilator), "--cc", "--exe", "--main", "--timing", "--assert",
@@ -87,8 +92,10 @@ def build_and_run(verilator, top, rtl_files, parameter_args, obj_dir, env,
         "-DVM_TRACE=0", "-DVM_TRACE_FST=0", "-DVM_TRACE_VCD=0",
         "-DVM_TRACE_SAIF=0", "-DVM_VPI=0",
     ]
+    # Coverage collects counters in the generated model; host optimization is unnecessary.
+    optimizer = "-O0" if coverage_file is not None else "-Os"
     compile_command = [
-        compiler, "-std=gnu++17", "-fcoroutines", "-Os", "-pthread",
+        str(compiler), "-std=gnu++17", "-fcoroutines", optimizer, "-pthread",
         *include_args, *defines_args,
         *(str(path) for path in generated_sources), str(time_stub),
         *(str(path) for path in support_sources), "-o", str(obj_dir / "run.exe"),
@@ -96,7 +103,7 @@ def build_and_run(verilator, top, rtl_files, parameter_args, obj_dir, env,
     compiled = subprocess.run(compile_command, cwd=obj_dir, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if compiled.returncode != 0:
-        return False, "Direct g++ build failed:\n" + compiled.stdout[-5000:]
+        return False, f"Direct g++ build failed (exit {compiled.returncode}):\n" + compiled.stdout[-5000:]
 
     run_command = [str(obj_dir / "run.exe")]
     if coverage_file is not None:
