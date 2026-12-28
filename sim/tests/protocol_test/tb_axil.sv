@@ -283,6 +283,60 @@ module tb_axil #(
     end
   endtask
 
+  task automatic check_single_split_progress(input bit w_first);
+    bit aw_done, w_done, ar_done, b_done, r_done;
+    @(negedge i_clk_axi);
+    i_axi_awaddr = 16'h0000;
+    i_axi_araddr = 16'h0000;
+    i_axi_wdata = 32'h12345678;
+    i_axi_wstrb = 4'b1111;
+    i_axi_awvalid = !w_first;
+    i_axi_wvalid = w_first;
+    i_axi_bready = 1'b1;
+    i_axi_rready = 1'b1;
+    do @(posedge i_clk_axi);
+    while (!(w_first ? o_axi_wready : o_axi_awready));
+    aw_done = !w_first;
+    w_done = w_first;
+    @(negedge i_clk_axi);
+    i_axi_awvalid = 1'b0;
+    i_axi_wvalid = 1'b0;
+    i_axi_arvalid = 1'b1;
+    repeat (2) begin
+      @(posedge i_clk_axi);
+      if (o_axi_arready) $fatal(1, "SINGLE accepted AR while the write owned the slot");
+    end
+    @(negedge i_clk_axi);
+    i_axi_awvalid = w_first;
+    i_axi_wvalid = !w_first;
+    for (int cycle = 0; cycle < 60 && !(b_done && r_done); cycle++) begin
+      @(posedge i_clk_axi);
+      aw_done |= i_axi_awvalid && o_axi_awready;
+      w_done |= i_axi_wvalid && o_axi_wready;
+      if (i_axi_arvalid && o_axi_arready && !b_done)
+        $fatal(1, "SINGLE accepted AR before completing the reserved write");
+      ar_done |= i_axi_arvalid && o_axi_arready;
+      if (o_axi_bvalid) begin
+        if (!aw_done || !w_done || b_done || o_axi_bresp != 2'b00)
+          $fatal(1, "Missing, duplicated or failed split-write response");
+        b_done = 1'b1;
+      end
+      if (o_axi_rvalid) begin
+        if (!ar_done || r_done || o_axi_rresp != 2'b00 || o_axi_rdata != 32'h12345678)
+          $fatal(1, "Missing, duplicated or failed concurrent read response");
+        r_done = 1'b1;
+      end
+      @(negedge i_clk_axi);
+      if (aw_done) i_axi_awvalid = 1'b0;
+      if (w_done) i_axi_wvalid = 1'b0;
+      if (ar_done) i_axi_arvalid = 1'b0;
+    end
+    if (!(aw_done && w_done && ar_done && b_done && r_done))
+      $fatal(1, "AXI SINGLE split write stalled with ARVALID held (w_first=%0b)", w_first);
+    i_axi_bready = 1'b0;
+    i_axi_rready = 1'b0;
+  endtask
+
   integer cycles;
   logic [31:0] old_value;
   initial begin
@@ -326,6 +380,13 @@ module tb_axil #(
     axi_read(16'h0000, 2'b00, 32'h12345678);
     test_count = test_count + 1;
     $display("PASS AXIL case: reset value and selected clock-mode read path");
+
+    if (TEST_MODE == 32'd0) begin
+      check_single_split_progress(1'b0);
+      check_single_split_progress(1'b1);
+      test_count = test_count + 2;
+      $display("PASS AXIL case: reserved AW/W both complete with ARVALID held");
+    end
 
     axi_write(16'h0000, 32'hAABBCCDD, 4'b1111, 2'b00);
     axi_read(16'h0000, 2'b00, 32'hAABBCCDD);

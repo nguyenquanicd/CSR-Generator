@@ -336,12 +336,13 @@ module m_vlsi_axil_queued_csr #(
   assign o_axi_arready = (32'(reg_rd_count) < LPARA_AXI_RD_LIMIT) & w_rd_cmd_w_ready
                        & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | (reg_wr_count == 4'd0))
                        & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | ~w_write_candidate | reg_axi_accept_read);
+  // A reserved write owns its missing half. Arbitrate only for a new reservation.
   assign o_axi_awready = ~reg_aw_pending & ((32'(reg_wr_count) < LPARA_AXI_WR_LIMIT) | reg_w_pending) & w_wr_cmd_w_ready
                        & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | (reg_rd_count == 4'd0))
-                       & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | ~i_axi_arvalid | ~reg_axi_accept_read);
+                        & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | reg_w_pending | ~i_axi_arvalid | ~reg_axi_accept_read);
   assign o_axi_wready = ~reg_w_pending & ((32'(reg_wr_count) < LPARA_AXI_WR_LIMIT) | reg_aw_pending) & w_wr_cmd_w_ready
                       & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | (reg_rd_count == 4'd0))
-                      & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | ~i_axi_arvalid | ~reg_axi_accept_read);
+                       & ((PARA_AXI_OUTSTANDING_MODE != LPARA_AXI_OUT_SINGLE) | reg_aw_pending | ~i_axi_arvalid | ~reg_axi_accept_read);
   assign w_ar_hs = i_axi_arvalid & o_axi_arready;
   assign w_aw_hs = i_axi_awvalid & o_axi_awready;
   assign w_w_hs = i_axi_wvalid & o_axi_wready;
