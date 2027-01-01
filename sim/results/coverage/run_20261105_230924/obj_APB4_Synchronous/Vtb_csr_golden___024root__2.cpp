@@ -16,7 +16,7 @@ VlCoroutine Vtb_csr_golden___024root___eval_initial__TOP__Vtiming__5(Vtb_csr_gol
     while (VL_LTS_III(32, 0U, tb_csr_golden__DOT__unnamedblk1_8__DOT____Vrepeat7)) {
         co_await vlSelfRef.__VdlySched.delay(0x00000000000f4240ULL, 
                                              nullptr, 
-                                             "C:\\HQuan\\102_MyGithub\\APB-CSR-Generator\\sim\\tests\\golden_test\\tb_csr_golden.sv", 
+                                             "sim/tests/golden_test/tb_csr_golden.sv", 
                                              928);
         tb_csr_golden__DOT__unnamedblk1_8__DOT____Vrepeat7 
             = (tb_csr_golden__DOT__unnamedblk1_8__DOT____Vrepeat7 
@@ -24,7 +24,7 @@ VlCoroutine Vtb_csr_golden___024root___eval_initial__TOP__Vtiming__5(Vtb_csr_gol
         ++(vlSelf->__Vcoverage[1704]);
     }
     VL_WRITEF_NX("TB FAIL: global timeout\n",0);
-    VL_FINISH_MT("C:\\HQuan\\102_MyGithub\\APB-CSR-Generator\\sim\\tests\\golden_test\\tb_csr_golden.sv", 930, "");
+    VL_FINISH_MT("sim/tests/golden_test/tb_csr_golden.sv", 930, "");
     ++(vlSelf->__Vcoverage[1705]);
     co_return;
 }
@@ -37,7 +37,7 @@ VlCoroutine Vtb_csr_golden___024root___eval_initial__TOP__Vtiming__6(Vtb_csr_gol
     while (VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish())) {
         co_await vlSelfRef.__VdlySched.delay(0x0000000000001388ULL, 
                                              nullptr, 
-                                             "C:\\HQuan\\102_MyGithub\\APB-CSR-Generator\\sim\\tests\\golden_test\\tb_csr_golden.sv", 
+                                             "sim/tests/golden_test/tb_csr_golden.sv", 
                                              27);
         vlSelfRef.tb_csr_golden__DOT__clk_reg = (1U 
                                                  & (~ (IData)(vlSelfRef.tb_csr_golden__DOT__clk_reg)));
@@ -60,7 +60,7 @@ VlCoroutine Vtb_csr_golden___024root___eval_initial__TOP__Vtiming__7(Vtb_csr_gol
     while (VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish())) {
         co_await vlSelfRef.__VdlySched.delay(0x0000000000001388ULL, 
                                              nullptr, 
-                                             "C:\\HQuan\\102_MyGithub\\APB-CSR-Generator\\sim\\tests\\golden_test\\tb_csr_golden.sv", 
+                                             "sim/tests/golden_test/tb_csr_golden.sv", 
                                              26);
         vlSelfRef.tb_csr_golden__DOT__clk_apb = (1U 
                                                  & (~ (IData)(vlSelfRef.tb_csr_golden__DOT__clk_apb)));

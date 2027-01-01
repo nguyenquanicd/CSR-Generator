@@ -58,7 +58,7 @@ Clock domain crossing (CDC) and reset domain crossing (RDC) constraints, latency
 The existing protocol regression includes both AW-first and W-first AXI4-Lite SINGLE cases with ARVALID held. The safety regression builds real generator outputs from per-case workbooks and verifies endpoint receipts against an independent scoreboard.
 
 ```powershell
-python sim/tests/safety_test/run_safety_test.py --work-dir C:\AIUsage\tmp\csr-safety-tests --negative
+python sim/tests/safety_test/run_safety_test.py --work-dir work/tmp/csr-safety-tests --negative
 ```
 
 The matrix covers both profiles, clock modes, APB widths, AXI outstanding modes and AHB endian modes. The fault tests check that corrupt requests or mispaired halves/beats cannot change CSR state, that a staged update does not commit on a mismatched CONFIRM, and that state integrity faults reach alarm and inhibit. Run CDC, RDC, synthesis independence, netlist fault sampling, and system fault-to-reaction timing on the released configuration before assigning diagnostic credit.

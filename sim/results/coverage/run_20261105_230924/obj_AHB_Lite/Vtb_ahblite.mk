@@ -10,9 +10,9 @@ default: run.exe
 # Perl executable (from $PERL, defaults to 'perl' if not set)
 PERL = perl
 # Python3 executable (from $PYTHON3, defaults to 'python3' if not set)
-PYTHON3 = C:\\Users\\PC\\AppData\\Local\\Programs\\Python\\Python312\\python.exe
+PYTHON3 = python
 # Path to Verilator kit (from $VERILATOR_ROOT)
-VERILATOR_ROOT = C:\\Tools\\oss-cad-suite\\share\\verilator
+VERILATOR_ROOT = tools/oss-cad-suite/share/verilator
 # SystemC include directory with systemc.h (from $SYSTEMC_INCLUDE)
 SYSTEMC_INCLUDE ?=
 # SystemC library directory with libsystemc.a (from $SYSTEMC_LIBDIR)
