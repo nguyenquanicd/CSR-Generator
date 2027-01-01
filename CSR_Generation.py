@@ -51,6 +51,7 @@ import os
 import re
 import shutil
 import sys
+from zipfile import BadZipFile
 from datetime import date, datetime
 from CSR_Protocol_Generation import (ASYNC_FIFO_MODEL, ASYNC_FIFO_MODULE, SYNC_FIFO_MODEL,
                                     SYNC_FIFO_MODULE, ahblite_protocol, axil_protocol)
@@ -105,7 +106,7 @@ def bit_width(field):
 def parse_number(value, label):
     """Parse a non-negative decimal or hexadecimal workbook value."""
     try:
-        if isinstance(value, float) and not value.is_integer():
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
             raise ValueError
         if isinstance(value, (int, float)):
             parsed = int(value)
@@ -503,6 +504,12 @@ class register:
 '''
             for b in flops:
                 self.rtl += f"  assign o_{n}_{b.name} = reg_{n}_{b.name};\n"
+        if not temp:
+            self.rtl += f'''
+  // No readable fields in {n}. Keep the mapped read response constant.
+  assign w_{n}_value = '0;
+'''
+            return
         self.rtl += f'''
   // Register {n}: read value from the fields; reserved bits read as 0.
   always_comb begin : p_com_{n}_value
@@ -710,6 +717,15 @@ class parameterized_register:
 {update_part}      end
     end
 '''
+        if value_part:
+            readback = f'''    always_comb begin : p_com_{n}_value
+      w_{n}_value[gen_idx] = '0;
+{value_part}    end
+'''
+        else:
+            readback = f'''    // Each instance has no readable fields.
+    assign w_{n}_value[gen_idx] = '0;
+'''
         self.rtl = f'''
   // Parameterized register group {n}: indexed field updates and per-copy storage.
   // Flag parameter overrides outside the declared bank size; legal values omit this branch.
@@ -723,10 +739,7 @@ class parameterized_register:
 `endif
   generate
     for (genvar gen_idx = 0; (gen_idx < {self.count_parameter}) && (gen_idx < {self.max_parameter}); gen_idx++) begin : gen_{n}
-{next_part}    always_comb begin : p_com_{n}_value
-      w_{n}_value[gen_idx] = '0;
-{value_part}    end
-{ff_rtl}    end
+{next_part}{readback}{ff_rtl}    end
   endgenerate
 '''
         for b in stored_fields:
@@ -1125,6 +1138,18 @@ class sfr:
                 title = f"Register bank {r.name}" if isinstance(r, parameterized_register) else f"Register {r.name}"
                 mirror_ports = self.safety.output_ports(r, port) if self.safety else []
                 groups.append(port_group(title, r.port_list + mirror_ports))
+        # Check flattened identifiers across bus, sideband and field namespaces.
+        signals = set()
+        for group in groups:
+            for signal in group.ports:
+                if signal.name in signals:
+                    sys.exit(f"ERROR: generated port name collision: {signal.name}")
+                signals.add(signal.name)
+        for bank in [self.protocol, *self.reg_list]:
+            for signal in bank.logic_list:
+                if signal.name in signals:
+                    sys.exit(f"ERROR: generated signal name collision: {signal.name}")
+                signals.add(signal.name)
         self.port_rtl = ports_rtl(groups)
         self.logic_rtl = ''
         for l in self.protocol.logic_list:
@@ -1344,7 +1369,13 @@ endmodule
 
 def read_workbook(path, sheet_name):
     import openpyxl
-    wb = openpyxl.load_workbook(path)
+    from openpyxl.utils.exceptions import InvalidFileException
+    try:
+        wb = openpyxl.load_workbook(path)
+    except (OSError, BadZipFile, InvalidFileException, KeyError) as exc:
+        sys.exit(f"ERROR: cannot read workbook {path}: {exc}")
+    if sheet_name not in wb.sheetnames:
+        sys.exit(f"ERROR: sheet {sheet_name!r} was not found in {path}")
     ws = wb[sheet_name]
 
     def cell(row, col):
@@ -1358,6 +1389,7 @@ def read_workbook(path, sheet_name):
     cfg = {}
     safety_config = {}
     safety_columns = {}
+    config_labels = set()
     start_col = 0
     reg_col = start_col
     offset_col = start_col + 1
@@ -1379,6 +1411,12 @@ def read_workbook(path, sheet_name):
                     start_config = 1
             else:
                 label = str(cell(row, start_col)).strip()
+                if label in {'Module Name', 'Protocol', 'Data Width', 'Address Width', 'Asynchronous',
+                             'Strobe Mode', 'AXI Outstanding Mode', 'Read Outstanding Depth',
+                             'Write Outstanding Depth', 'AHB Endian', 'Register Event Sideband'}:
+                    if label in config_labels:
+                        raise ValueError(f"duplicate configuration setting: {label}")
+                    config_labels.add(label)
                 if label in SAFETY_KEYS:
                     key = SAFETY_KEYS[label]
                     if key in safety_config:
@@ -1425,14 +1463,16 @@ def read_workbook(path, sheet_name):
                                  "max_count": cell(row, max_count_col),
                                  "safety": {key: cell(row, col) for key, col in safety_columns.items()}})
             else:
-                if not raw_regs:
-                    continue
                 bit_name = cell(row, bit_name_col)
                 bit_field = cell(row, bit_field_col)
                 if bit_name is None and bit_field is None:
                     continue    # an empty row of the sheet is not a field
+                if not raw_regs:
+                    raise ValueError(f"field on row {row} has no preceding register")
                 raw_regs[-1]["bits"].append((bit_name, bit_field, cell(row, bit_type_col),
                                              cell(row, reset_col), cell(row, des_col)))
+    if not raw_regs:
+        raise ValueError(f"sheet {sheet_name!r} has no register definitions")
     cfg["safety_config"] = safety_config
     return cfg, raw_regs
 
@@ -1648,6 +1688,8 @@ def main():
                 used_bits |= field_mask
                 normalized_field = f"[{field_msb}]" if field_msb == field_lsb else f"[{field_msb}:{field_lsb}]"
                 normalized_type = str(bit_type).strip().lower()
+                if field_name == RSVD_KEY and normalized_type != 'ro':
+                    parser.error(f"{register_name}: reserved fields must be read-only (ro)")
                 if normalized_type not in VALID_BIT_TYPES:
                     print(f"ERROR: unsupported bit type {bit_type!r}; supported types: {', '.join(sorted(VALID_BIT_TYPES))}")
                     sys.exit(1)

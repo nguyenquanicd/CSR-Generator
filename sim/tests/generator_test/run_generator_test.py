@@ -244,6 +244,78 @@ def main():
           and os.path.isfile(os.path.join(out, 'RTL', 'Module.sv')),
           r.stderr.strip() if r.returncode else '')
 
+    # Exercise scalar, expanded and indexed constant readbacks independently.
+    edge = openpyxl.Workbook()
+    ws = edge.active
+    ws.append(['Table - Configuration'])
+    for label, value in probe_options.items():
+        ws.append([label, value])
+    ws.append(['REGISTER', 'OFFSET', 'BIT NAME', 'BIT', 'TYPE', 'RESET', 'DESC',
+               'REPEAT MODE', 'COUNT / DEFAULT', 'OFFSET STRIDE', 'MAX COUNT'])
+    edge_path = os.path.join(tmp, 'readbacks.xlsx')
+
+    def generate_case(tag, rows, extra=(), sheet=None):
+        ws.delete_rows(11, ws.max_row)
+        for row in rows:
+            ws.append(row)
+        edge.save(edge_path)
+        out = os.path.join(tmp, tag)
+        result = run([edge_path, sheet or ws.title, '--out', out, *extra])
+        return result, out
+
+    wo = [None, None, 'go', '[0]', 'wo', 0]
+    reserved = [None, None, 'reserved', '[31:1]', 'ro', 0]
+    mixed = [None, None, 'ready', '[1]', 'ro', 0]
+    rows = [['cmd', 0], wo, reserved, ['hole', 4], reserved,
+            ['fixed', 8, None, None, None, None, None, 'FIXED', 2, 4], wo,
+            ['bank', 16, None, None, None, None, None, 'PARAMETERIZED', 2, 4, 4], wo,
+            ['mixed', 32], wo, mixed]
+    for protocol in ('APB4', 'AXI4-Lite', 'AHB-Lite'):
+        ws.cell(3, 2).value = protocol
+        for style in (False, True):
+            tag = protocol + ('_styled' if style else '_plain')
+            r, out = generate_case(tag, rows, ['--vlsit-style'] if style else [])
+            text = ''
+            if r.returncode == 0:
+                with open(os.path.join(out, 'RTL', 'csr_probe.sv'), encoding='utf-8') as f:
+                    text = f.read()
+            check(tag + ' constant and mixed readbacks',
+                  all("assign w_%s = '0;" % name in text for name in
+                      ('cmd_value', 'hole_value', 'fixed_0_value', 'fixed_1_value', 'bank_value[gen_idx]'))
+                  and 'w_mixed_value[1] = i_mixed_ready;' in text
+                  and 'w_mixed_value[0]' not in text and 'o_cmd_go' in text,
+                  r.stderr.strip() if r.returncode else '')
+    ws.cell(3, 2).value = 'APB4'
+    bad_inputs = [
+        ('reserved_storage', [['ctrl', 0], [None, None, 'reserved', '[3:0]', 'rw', 0]]),
+        ('duplicate_signal', [['a_b', 0], [None, None, 'c', '[0]', 'rw', 0],
+                              ['a', 4], [None, None, 'b_c', '[0]', 'rw', 0]]),
+        ('bus_collision', [['apb', 0], [None, None, 'psel', '[0]', 'ro', 0]]),
+        ('empty_map', []),
+        ('orphan_field', [wo, ['ctrl', 0], wo]),
+        ('boolean_address', [['ctrl', False], wo]),
+    ]
+    for tag, rows in bad_inputs:
+        r, out = generate_case(tag, rows)
+        check(tag + ' rejected before output', r.returncode != 0 and not os.path.exists(out)
+              and 'Traceback' not in r.stderr)
+    r, out = generate_case('missing_sheet', [['ctrl', 0], wo], sheet='absent')
+    check('Missing sheet diagnostic', r.returncode != 0 and 'absent' in r.stderr
+          and 'Traceback' not in r.stderr and not os.path.exists(out))
+    ws.insert_rows(10)
+    ws.cell(10, 1).value = 'Data Width'
+    ws.cell(10, 2).value = 16
+    ws.cell(11, 1).value = 'REGISTER'
+    ws.delete_rows(12, ws.max_row)
+    ws.append(['ctrl', 0])
+    ws.append(wo)
+    edge.save(edge_path)
+    out = os.path.join(tmp, 'duplicate_width')
+    r = run([edge_path, ws.title, '--out', out])
+    check('Conflicting widths rejected', r.returncode != 0 and 'duplicate' in r.stderr
+          and not os.path.exists(out))
+    edge.close()
+
     shutil.rmtree(tmp, ignore_errors=True)
     print('RESULT: %s (%d of %d checks)' % ('PASS' if all(results) else 'FAIL', sum(results), len(results)))
     return 0 if all(results) else 1
